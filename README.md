@@ -1,3 +1,28 @@
+# MLSoft · Predicción de demanda eléctrica y generación renovable
+
+Aplicación en Python con interfaz gráfica para crear, visualizar, guardar y reentrenar modelos de predicción de series temporales a partir de archivos CSV. Desarrollada por el Grupo H con Scrum para el escenario de Red Eléctrica de España (REE).
+
+# Guía de instalación
+Clona el repositorio:
+git clone <https://github.com/naiagonzalez/ENSO_SCRUM.git>
+cd <ENSO_SCRUM>
+
+Crea y activa un entorno virtual:
+
+python3 -m venv .venv
+source .venv/bin/activate        # Linux, macOS y WSL
+.venv\Scripts\activate           # Windows (PowerShell)
+
+Instala las dependencias y ejecuta:
+
+
+pip install -r requirements.txt
+python src/main.py
+
+# Manual de usuario
+
+Pendiente de redactar cuando la aplicación esté terminada.
+
 # Autoría y derechos de utilización 
 
 Este proyecto ha sido desarrollado por el equipo de desarrollo en el marco de la práctica de 
