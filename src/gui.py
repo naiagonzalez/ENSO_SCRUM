@@ -1,164 +1,421 @@
+from __future__ import annotations
+
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from typing import Any
+
+import pandas as pd
+
+from src.data_loader import (
+    cargar_csv,
+    contar_valores_inexistentes,
+    crear_variables_temporales,
+    dividir_ventanas_temporales,
+    limpiar_columnas_numericas,
+    preparar_fechas,
+    separar_x_y,
+)
+from src.models import seleccionar_mejor_modelo
+from src.persistence import (
+    cargar_paquete_modelo,
+    guardar_paquete_modelo,
+    reentrenar_modelo,
+)
 
 
-class AppPrediccionSeries(tk.Tk):
-    """Interfaz gráfica base para gestionar datos, modelos y reentrenamiento."""
+class VentanaPrediccionDemanda:
+    """Interfaz gráfica para preprocesar CSV, evaluar modelos, persistir/reentrenar y predecir demanda."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.title("ENSO_SCRUM - Predicción de Series Temporales")
-        self.geometry("760x520")
-        self.minsize(640, 420)
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("ENSO_SCRUM - Predicción de Demanda Eléctrica")
+        self.root.geometry("900x680")
 
-        self.ruta_csv: Path | None = None
-        self.ruta_modelo: Path | None = None
-        self.modelo_actual = None
-        self.metrica_actual: float | None = None
+        self.df_procesado: pd.DataFrame | None = None
+        self.df_train: pd.DataFrame | None = None
+        self.df_test: pd.DataFrame | None = None
+        self.ultimo_resultado: dict[str, Any] | None = None
+        self.ruta_modelo_actual: str | None = None
 
-        self._construir_interfaz()
+        self._construir_ui()
 
-    def _construir_interfaz(self) -> None:
-        marco_principal = ttk.Frame(self, padding=16)
-        marco_principal.pack(fill="both", expand=True)
+    def _construir_ui(self) -> None:
+        barra_archivo = ttk.Frame(self.root, padding=(10, 10, 10, 4))
+        barra_archivo.pack(fill=tk.X)
 
-        ttk.Label(
-            marco_principal,
-            text="Predicción de Series Temporales (Demanda / Renovables)",
-            font=("Segoe UI", 13, "bold"),
-        ).pack(anchor="w", pady=(0, 12))
+        self.lbl_csv = ttk.Label(barra_archivo, text="CSV: ninguno cargado")
+        self.lbl_csv.pack(side=tk.LEFT, padx=(0, 12))
 
-        # --- Bloque de acciones ---
-        marco_botones = ttk.LabelFrame(marco_principal, text="Acciones", padding=12)
-        marco_botones.pack(fill="x", pady=(0, 12))
+        ttk.Button(
+            barra_archivo,
+            text="1. Cargar y preprocesar CSV",
+            command=self.accion_cargar_csv,
+        ).pack(side=tk.LEFT)
 
-        fila_1 = ttk.Frame(marco_botones)
-        fila_1.pack(fill="x", pady=(0, 8))
-
-        ttk.Button(fila_1, text="1. Cargar CSV", command=self.accion_cargar_csv).pack(
-            side="left", padx=(0, 8)
+        panel_config = ttk.LabelFrame(
+            self.root, text="Ventanas temporales, métrica y horizonte IA", padding=10
         )
-        ttk.Button(
-            fila_1, text="2. Entrenar y validar", command=self.accion_entrenar_modelo
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            fila_1, text="3. Guardar modelo", command=self.accion_guardar_modelo
-        ).pack(side="left")
+        panel_config.pack(fill=tk.X, padx=10, pady=6)
 
-        fila_2 = ttk.Frame(marco_botones)
-        fila_2.pack(fill="x")
+        ttk.Label(panel_config, text="Ventana train:").grid(row=0, column=0, sticky=tk.W)
+        self.entrada_train = ttk.Entry(panel_config, width=10)
+        self.entrada_train.insert(0, "200")
+        self.entrada_train.grid(row=0, column=1, padx=(4, 10))
+
+        ttk.Label(panel_config, text="Ventana test:").grid(row=0, column=2, sticky=tk.W)
+        self.entrada_test = ttk.Entry(panel_config, width=10)
+        self.entrada_test.insert(0, "50")
+        self.entrada_test.grid(row=0, column=3, padx=(4, 10))
+
+        ttk.Label(panel_config, text="Métrica:").grid(row=0, column=4, sticky=tk.W)
+        self.combo_metrica = ttk.Combobox(
+            panel_config,
+            values=["rmse", "mae", "mape"],
+            state="readonly",
+            width=8,
+        )
+        self.combo_metrica.set("rmse")
+        self.combo_metrica.grid(row=0, column=5, padx=(4, 12))
 
         ttk.Button(
-            fila_2, text="4. Cargar modelo", command=self.accion_cargar_modelo
-        ).pack(side="left", padx=(0, 8))
+            panel_config,
+            text="2. Entrenar y evaluar",
+            command=self.accion_entrenar,
+        ).grid(row=0, column=6)
+
+        ttk.Label(panel_config, text="Horizonte futuro (pasos):").grid(
+            row=1, column=0, columnspan=2, sticky=tk.W, pady=(8, 0)
+        )
+        self.entrada_horizonte = ttk.Entry(panel_config, width=10)
+        self.entrada_horizonte.insert(0, "24")
+        self.entrada_horizonte.grid(row=1, column=2, padx=(4, 10), pady=(8, 0))
+
+        barra_modelos = ttk.Frame(self.root, padding=(10, 4))
+        barra_modelos.pack(fill=tk.X)
+
         ttk.Button(
-            fila_2,
-            text="5. Reentrenar con nuevos datos",
+            barra_modelos,
+            text="3. Guardar modelo",
+            command=self.accion_guardar_modelo,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        ttk.Button(
+            barra_modelos,
+            text="4. Cargar modelo",
+            command=self.accion_cargar_modelo,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        ttk.Button(
+            barra_modelos,
+            text="5. Reentrenar modelo",
             command=self.accion_reentrenar_modelo,
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
         ttk.Button(
-            fila_2, text="Limpiar registro", command=self.limpiar_registro
-        ).pack(side="right")
+            barra_modelos,
+            text="6. Predecir demanda (IA)",
+            command=self.accion_predecir_demanda,
+        ).pack(side=tk.LEFT)
 
-        # --- Métrica general del modelo optimizado ---
-        marco_metrica = ttk.LabelFrame(
-            marco_principal, text="Métrica general del modelo optimizado", padding=12
+        panel_log = ttk.LabelFrame(self.root, text="Salida, métricas y predicciones", padding=10)
+        panel_log.pack(fill=tk.BOTH, expand=True, padx=10, pady=(6, 10))
+
+        self.area_texto = tk.Text(panel_log, wrap=tk.WORD)
+        self.area_texto.pack(fill=tk.BOTH, expand=True)
+
+    def _log(self, texto: str) -> None:
+        self.area_texto.insert(tk.END, texto + "\n")
+        self.area_texto.see(tk.END)
+
+    def _obtener_modelo_activo(self) -> Any | None:
+        if self.ultimo_resultado and "modelo_optimizado" in self.ultimo_resultado:
+            return self.ultimo_resultado["modelo_optimizado"]
+        if self.ruta_modelo_actual:
+            paquete = cargar_paquete_modelo(self.ruta_modelo_actual)
+            return paquete.get("modelo")
+        return None
+
+    def _predecir_horizonte_futuro(
+        self,
+        modelo: Any,
+        df_base: pd.DataFrame,
+        pasos: int = 24,
+        col_fecha: str = "Hora",
+        col_objetivo: str = "Real",
+    ) -> pd.DataFrame:
+        """Genera predicciones para los próximos 'pasos' registros usando calendario y retardos."""
+        if pasos < 1:
+            raise ValueError("El horizonte de predicción debe ser al menos de 1 paso.")
+
+        df_hist = df_base.copy()
+        df_hist[col_fecha] = pd.to_datetime(df_hist[col_fecha])
+        df_hist = df_hist.sort_values(col_fecha).reset_index(drop=True)
+
+        if len(df_hist) >= 2:
+            delta = df_hist[col_fecha].iloc[-1] - df_hist[col_fecha].iloc[-2]
+            if delta <= pd.Timedelta(0):
+                delta = pd.Timedelta(hours=1)
+        else:
+            delta = pd.Timedelta(hours=1)
+
+        excluir = {col_fecha, col_objetivo, "Prevista", "Programada"}
+        cols_x = [
+            c
+            for c in df_hist.columns
+            if c not in excluir and pd.api.types.is_numeric_dtype(df_hist[c])
+        ]
+        if not cols_x:
+            raise ValueError("No hay columnas numéricas de entrada disponibles para predecir.")
+
+        serie_real = list(
+            pd.to_numeric(df_hist[col_objetivo], errors="coerce").dropna().astype(float)
         )
-        marco_metrica.pack(fill="x", pady=(0, 12))
+        if not serie_real:
+            raise ValueError("No hay valores históricos válidos en la columna objetivo.")
 
-        self.var_metrica = tk.StringVar(value="Sin calcular todavía")
-        ttk.Label(
-            marco_metrica,
-            textvariable=self.var_metrica,
-            font=("Segoe UI", 11, "bold"),
-        ).pack(anchor="w")
+        # Referencia estable de retardos desde el tramo histórico reciente
+        ultimo_real = serie_real[-1]
+        lag_24_base = serie_real[-24] if len(serie_real) >= 24 else ultimo_real
+        ventana_24 = serie_real[-24:] if len(serie_real) >= 24 else serie_real
+        rolling_24_base = float(sum(ventana_24) / len(ventana_24))
 
-        # --- Registro / consola visual ---
-        marco_log = ttk.LabelFrame(marco_principal, text="Estado y resultados", padding=12)
-        marco_log.pack(fill="both", expand=True)
+        ultima_fecha = df_hist[col_fecha].iloc[-1]
+        filas_pred: list[dict[str, Any]] = []
 
-        self.texto_log = tk.Text(marco_log, wrap="word", height=12, state="disabled")
-        scrollbar = ttk.Scrollbar(marco_log, orient="vertical", command=self.texto_log.yview)
-        self.texto_log.configure(yscrollcommand=scrollbar.set)
+        for paso in range(1, pasos + 1):
+            fecha_sig = ultima_fecha + delta * paso
+            # Mezcla suave entre el último valor real y la referencia reciente para evitar deriva lineal
+            factor_suave = 0.25
+            lag_1 = (1.0 - factor_suave) * ultimo_real + factor_suave * rolling_24_base
 
-        self.texto_log.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+            candidata: dict[str, Any] = {
+                col_fecha: fecha_sig,
+                "hora_dia": fecha_sig.hour,
+                "dia_semana": fecha_sig.dayofweek,
+                "dia_mes": fecha_sig.day,
+                "mes": fecha_sig.month,
+                "lag_1": lag_1,
+                "lag_24": lag_24_base,
+                "rolling_mean_24": rolling_24_base,
+            }
 
-    def registrar_mensaje(self, mensaje: str) -> None:
-        self.texto_log.configure(state="normal")
-        self.texto_log.insert("end", f"• {mensaje}\n")
-        self.texto_log.see("end")
-        self.texto_log.configure(state="disabled")
+            for c in cols_x:
+                if c not in candidata:
+                    ultimo_val = pd.to_numeric(df_hist[c], errors="coerce").dropna()
+                    candidata[c] = float(ultimo_val.iloc[-1]) if not ultimo_val.empty else 0.0
 
-    def limpiar_registro(self) -> None:
-        self.texto_log.configure(state="normal")
-        self.texto_log.delete("1.0", "end")
-        self.texto_log.configure(state="disabled")
+            x_fila = pd.DataFrame([[candidata[c] for c in cols_x]], columns=cols_x)
+            pred_val = float(modelo.predict(x_fila)[0])
+            filas_pred.append({col_fecha: fecha_sig, "Demanda_Predicha_MW": pred_val})
+
+        return pd.DataFrame(filas_pred)
 
     def accion_cargar_csv(self) -> None:
-        archivo = filedialog.askopenfilename(
-            title="Seleccionar archivo CSV de series temporales",
+        ruta = filedialog.askopenfilename(
+            title="Seleccionar archivo CSV",
             filetypes=[("Archivos CSV", "*.csv"), ("Todos los archivos", "*.*")],
         )
-        if not archivo:
+        if not ruta:
             return
-        self.ruta_csv = Path(archivo)
-        self.registrar_mensaje(f"CSV seleccionado: {self.ruta_csv}")
-        # Aquí se conectará con las funciones de src/data_loader.py
 
-    def accion_entrenar_modelo(self) -> None:
-        if not self.ruta_csv:
-            messagebox.showwarning("Falta CSV", "Primero selecciona un archivo CSV.")
+        try:
+            df = cargar_csv(ruta)
+            df = preparar_fechas(df, col_fecha="Hora")
+            nulos_previos = contar_valores_inexistentes(df, columnas=["Real"]).get("Real", 0)
+            df_limpio = limpiar_columnas_numericas(
+                df,
+                columnas=["Real"],
+                metodo_nulos="eliminar",
+                col_fecha="Hora",
+            )
+            self.df_procesado = crear_variables_temporales(
+                df_limpio,
+                col_fecha="Hora",
+                col_objetivo="Real",
+            )
+            self.df_train = None
+            self.df_test = None
+            self.ultimo_resultado = None
+
+            self.lbl_csv.config(text=f"CSV: {Path(ruta).name}")
+            self.area_texto.delete("1.0", tk.END)
+            self._log(
+                f"Cargado '{Path(ruta).name}' | Nulos detectados en 'Real': {nulos_previos} "
+                f"| Filas finales disponibles: {len(self.df_procesado)}"
+            )
+            self._log(self.df_procesado[["Hora", "Real", "lag_1", "lag_24"]].head(5).to_string())
+        except Exception as exc:
+            messagebox.showerror("Error al cargar CSV", str(exc))
+
+    def accion_entrenar(self) -> None:
+        if self.df_procesado is None:
+            messagebox.showwarning("Aviso", "Primero carga y preprocesa un archivo CSV.")
             return
-        # Aquí se conectará con src/data_loader.py y src/models.py
-        self.metrica_actual = 0.0
-        self.var_metrica.set(f"Métrica general (ejemplo): {self.metrica_actual:.4f}")
-        self.registrar_mensaje(
-            "Entrenamiento y validación ejecutados (conecta aquí tu función de src/models.py)."
-        )
+
+        try:
+            tam_train = int(self.entrada_train.get().strip())
+            tam_test = int(self.entrada_test.get().strip())
+            metrica = self.combo_metrica.get().strip() or "rmse"
+
+            self.df_train, self.df_test = dividir_ventanas_temporales(
+                self.df_procesado,
+                tam_train=tam_train,
+                tam_test=tam_test,
+                col_fecha="Hora",
+            )
+            x_train, y_train = separar_x_y(
+                self.df_train,
+                col_objetivo="Real",
+                excluir_cols=("Hora", "Prevista", "Programada"),
+            )
+            x_test, y_test = separar_x_y(
+                self.df_test,
+                col_objetivo="Real",
+                excluir_cols=("Hora", "Prevista", "Programada"),
+            )
+
+            resultado = seleccionar_mejor_modelo(
+                x_train=x_train,
+                y_train=y_train,
+                x_val=x_test,
+                y_val=y_test,
+                metrica_principal=metrica,
+            )
+            self.ultimo_resultado = resultado
+
+            self._log(
+                f"\n--- Evaluación (train={len(self.df_train)}, test={len(self.df_test)}, "
+                f"métrica={metrica}) ---"
+            )
+            for item in resultado["resultados"]:
+                self._log(
+                    f"  • {item['modelo']}: general={item['metrica_general']:.4f} | "
+                    f"MAE={item['mae']:.4f} | RMSE={item['rmse']:.4f} | MAPE={item['mape']:.2f}%"
+                )
+            self._log(
+                f"Modelo optimizado: {resultado['nombre_mejor_modelo']} "
+                f"({metrica}={resultado['metrica_general']:.4f})"
+            )
+        except Exception as exc:
+            messagebox.showerror("Error en entrenamiento", str(exc))
 
     def accion_guardar_modelo(self) -> None:
-        archivo = filedialog.asksaveasfilename(
-            title="Guardar modelo entrenado",
-            initialdir="models",
-            defaultextension=".joblib",
-            filetypes=[("Modelo guardado", "*.joblib"), ("Todos los archivos", "*.*")],
-        )
-        if not archivo:
+        if not self.ultimo_resultado:
+            messagebox.showwarning("Aviso", "Primero entrena un modelo para poder guardarlo.")
             return
-        self.ruta_modelo = Path(archivo)
-        self.registrar_mensaje(f"Modelo guardado en: {self.ruta_modelo} (conecta src/persistence.py).")
+
+        ruta = filedialog.asksaveasfilename(
+            title="Guardar modelo",
+            defaultextension=".joblib",
+            initialdir="models",
+            filetypes=[("Modelo Joblib", "*.joblib")],
+        )
+        if not ruta:
+            return
+
+        try:
+            destino = guardar_paquete_modelo(
+                modelo=self.ultimo_resultado["modelo_optimizado"],
+                ruta_archivo=ruta,
+                metrica_general=self.ultimo_resultado["metrica_general"],
+                metricas=self.ultimo_resultado["metricas"],
+                nombre_modelo=self.ultimo_resultado["nombre_mejor_modelo"],
+            )
+            self.ruta_modelo_actual = str(destino)
+            self._log(f"\nModelo guardado en: {destino}")
+            messagebox.showinfo("Guardado", f"Modelo guardado en:\n{destino}")
+        except Exception as exc:
+            messagebox.showerror("Error al guardar", str(exc))
 
     def accion_cargar_modelo(self) -> None:
-        archivo = filedialog.askopenfilename(
+        ruta = filedialog.askopenfilename(
             title="Cargar modelo guardado",
             initialdir="models",
-            filetypes=[("Modelo guardado", "*.joblib"), ("Todos los archivos", "*.*")],
+            filetypes=[("Modelo Joblib", "*.joblib")],
         )
-        if not archivo:
+        if not ruta:
             return
-        self.ruta_modelo = Path(archivo)
-        self.registrar_mensaje(f"Modelo cargado desde: {self.ruta_modelo} (conecta src/persistence.py).")
+
+        try:
+            paquete = cargar_paquete_modelo(ruta)
+            self.ruta_modelo_actual = ruta
+            self._log(
+                f"\nModelo cargado ({Path(ruta).name}): {paquete.get('nombre_modelo')} | "
+                f"métrica general={paquete.get('metrica_general')}"
+            )
+        except Exception as exc:
+            messagebox.showerror("Error al cargar modelo", str(exc))
 
     def accion_reentrenar_modelo(self) -> None:
-        archivo_csv = filedialog.askopenfilename(
-            title="Seleccionar CSV con nuevos datos para reentrenar",
-            filetypes=[("Archivos CSV", "*.csv"), ("Todos los archivos", "*.*")],
-        )
-        if not archivo_csv:
+        if not self.ruta_modelo_actual:
+            messagebox.showwarning("Aviso", "Primero carga o guarda un archivo de modelo (.joblib).")
             return
-        self.ruta_csv = Path(archivo_csv)
-        self.registrar_mensaje(
-            f"Reentrenando con nuevos datos de {self.ruta_csv} (conecta src/persistence.py y src/models.py)."
-        )
+        if self.df_train is None or self.df_test is None:
+            messagebox.showwarning("Aviso", "Primero carga un CSV y ejecuta el entrenamiento/separación.")
+            return
+
+        try:
+            x_train, y_train = separar_x_y(
+                self.df_train,
+                col_objetivo="Real",
+                excluir_cols=("Hora", "Prevista", "Programada"),
+            )
+            x_test, y_test = separar_x_y(
+                self.df_test,
+                col_objetivo="Real",
+                excluir_cols=("Hora", "Prevista", "Programada"),
+            )
+            metrica = self.combo_metrica.get().strip() or "rmse"
+
+            res = reentrenar_modelo(
+                ruta_modelo_entrada=self.ruta_modelo_actual,
+                x_nuevo_train=x_train,
+                y_nuevo_train=y_train,
+                x_val=x_test,
+                y_val=y_test,
+                metrica_principal=metrica,
+            )
+            self._log(
+                f"\nReentrenamiento completado -> seleccionado: {res['seleccionado']} | "
+                f"métrica general: {res['metrica_general']:.4f} | guardado en: {res['ruta_guardado']}"
+            )
+            messagebox.showinfo(
+                "Reentrenamiento",
+                f"Modelo seleccionado: {res['seleccionado']}\n"
+                f"Métrica general: {res['metrica_general']:.4f}",
+            )
+        except Exception as exc:
+            messagebox.showerror("Error al reentrenar", str(exc))
+
+    def accion_predecir_demanda(self) -> None:
+        if self.df_procesado is None:
+            messagebox.showwarning("Aviso", "Primero carga y preprocesa un archivo CSV.")
+            return
+
+        try:
+            modelo_activo = self._obtener_modelo_activo()
+            if modelo_activo is None:
+                messagebox.showwarning("Aviso", "Primero entrena o carga un modelo para predecir.")
+                return
+
+            pasos = int(self.entrada_horizonte.get().strip())
+            df_pred = self._predecir_horizonte_futuro(
+                modelo=modelo_activo,
+                df_base=self.df_procesado,
+                pasos=pasos,
+            )
+            self._log(f"\n--- Predicción de demanda eléctrica ({pasos} pasos futuros) ---")
+            self._log(df_pred.to_string(index=False))
+        except Exception as exc:
+            messagebox.showerror("Error al predecir", str(exc))
 
 
-def lanzar_gui() -> None:
-    """Inicia la ventana principal de la aplicación."""
-    app = AppPrediccionSeries()
-    app.mainloop()
+def ejecutar_gui() -> None:
+    root = tk.Tk()
+    VentanaPrediccionDemanda(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":
-    lanzar_gui()
+    ejecutar_gui()
