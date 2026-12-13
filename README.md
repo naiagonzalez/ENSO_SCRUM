@@ -128,10 +128,10 @@ Esta parte del programa está en `src/purificacion.py` y `src/prediccion.py`. La
 
 ## Modelos
 
-- **Regresión con gradient boosting** (scikit-learn, `HistGradientBoostingRegressor`). Usa la hora del día, el día de la semana, si es festivo nacional, la época del año y la demanda a la misma hora 1, 2 y 7 días antes. Predice un día entero de una vez y, para horizontes más largos, encadena días. Al empezar a predecir corrige las primeras horas con el error que estaba cometiendo en la última hora conocida (esa corrección pierde peso con las horas; el valor de 6 horas se eligió con octubre de 2026 como mes de validación).
-- **Regresión lineal Ridge** (scikit-learn). Las mismas variables, con un modelo lineal.
-- **Suavizado exponencial triple, Holt-Winters** (statsmodels), con estacionalidad diaria y ajustado con los últimos 28 días.
-- **Ingenuo estacional**: repite lo que pasó a la misma hora de la semana anterior. Sirve de referencia: un modelo que no lo mejora no aporta nada.
+- Regresión con gradient boosting (scikit-learn, `HistGradientBoostingRegressor`). Usa la hora del día, el día de la semana, si es festivo nacional, la época del año y la demanda a la misma hora 1, 2 y 7 días antes. Predice un día entero de una vez y, para horizontes más largos, encadena días. Al empezar a predecir corrige las primeras horas con el error que estaba cometiendo en la última hora conocida (esa corrección pierde peso con las horas; el valor de 6 horas se eligió con octubre de 2026 como mes de validación).
+- Regresión lineal Ridge (scikit-learn). Las mismas variables, con un modelo lineal.
+- Suavizado exponencial triple, Holt-Winters (statsmodels), con estacionalidad diaria y ajustado con los últimos 28 días.
+- Ingenuo estacional: repite lo que pasó a la misma hora de la semana anterior. Sirve de referencia: un modelo que no lo mejora no aporta nada.
 
 Resultados con `Dataset_Optimizacion_Demanda.csv`, entrenando hasta octubre de 2026 y evaluando en noviembre de 2026 (MAPE a un día vista): gradient boosting 1,89 %, Ridge 3,75 %, ingenuo 4,15 % y Holt-Winters 7,75 %. El gradient boosting entra en el objetivo del cliente (1,5 %-2 %). A una semana vista sube a un 2,5 %, aproximadamente. Con `Dataset_Prevision_Demanda.csv` el test cae en enero de 2026, justo después de Navidad y con el festivo de Reyes, y el error sube al 3,35 %.
 
@@ -139,11 +139,11 @@ El MAPE de entrenamiento de Holt-Winters (0,46 %) es mucho menor que el de test 
 
 ## Librerías investigadas
 
-**pandas.** La usamos para leer el CSV y para todo el trabajo con fechas: ordenar, quitar duplicados, rellenar huecos, ventanas móviles e interpolación. Ventajas: lee CSV grandes rápido (los 201 312 registros del dataset de optimización tardan menos de un segundo) y maneja las series temporales con muy poco código. Desventajas: carga todo en memoria, y su comportamiento cambia algo entre versiones, por lo que conviene fijar una versión mínima.
+**pandas.** La usamos para leer el CSV y para todo el trabajo con fechas: ordenar, quitar duplicados, rellenar huecos, ventanas móviles e interpolación. A su favor tiene que lee CSV grandes rápido (los 201 312 registros del dataset de optimización tardan menos de un segundo) y que con muy poco código se manejan series temporales. En contra, carga todo en memoria y su comportamiento cambia algo entre versiones, así que conviene fijar una versión mínima.
 
-**scikit-learn.** De aquí salen la regresión Ridge y el gradient boosting. Ventajas: todos los modelos se usan igual (`fit` y `predict`), está muy bien documentada, es rápida y los hiperparámetros se pueden consultar con `get_params()`, que es lo que mostramos al cargar un modelo. Desventajas: no está pensada para series temporales, así que las variables de calendario y los retardos hay que construirlos a mano, igual que la evaluación por días.
+**scikit-learn.** De aquí salen la regresión Ridge y el gradient boosting. Todos sus modelos se usan igual (`fit` y `predict`), está muy bien documentada, es rápida y deja consultar los hiperparámetros con `get_params()`, que es lo que mostramos al cargar un modelo. La desventaja es que no está pensada para series temporales, así que las variables de calendario, los retardos y la evaluación por días hemos tenido que construirlos a mano.
 
-**statsmodels.** De aquí sale Holt-Winters. Ventajas: trae los métodos clásicos de series temporales (suavizados SES, DES y TES, ARIMA y SARIMA) y ajusta sus parámetros solo. Desventajas: es más lenta, da avisos de convergencia con series largas y, con datos cada 5 minutos, la estacionalidad diaria es de 288 pasos y la semanal no se puede modelar a la vez. Por eso Holt-Winters queda muy por detrás. ARIMA no lo incluimos porque un SARIMA con un periodo estacional de 288 pasos es muy costoso de ajustar.
+**statsmodels.** De aquí sale Holt-Winters. Trae los métodos clásicos de series temporales (los suavizados SES, DES y TES, ARIMA y SARIMA) y ajusta sus parámetros sola. Pero es más lenta, da avisos de convergencia con series largas y, con datos cada 5 minutos, la estacionalidad diaria es de 288 pasos y la semanal no se puede modelar a la vez. Por eso Holt-Winters queda muy por detrás. ARIMA no lo incluimos porque un SARIMA con un periodo estacional de 288 pasos es muy costoso de ajustar.
 
 **numpy** la usan las tres anteriores por debajo y nosotros solo para cálculos sueltos (senos y cosenos de la hora y métricas). **joblib** sirve para guardar y cargar los modelos.
 

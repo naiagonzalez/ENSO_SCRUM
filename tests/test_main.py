@@ -42,6 +42,7 @@ def test_flujo_completo(tmp_path, mensajes):
     assert "[OK] Separación realizada correctamente." in texto
     assert "[OK] Modelos creados" in texto
     assert "MAPE entrenamiento" in texto
+    assert "El error medio" in texto
     assert "Modelo recuperado correctamente." in texto
     assert modelo.exists()
 
