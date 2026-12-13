@@ -1,4 +1,4 @@
-"""Pruebas de las gráficas del visualizador de demanda (tareas #38 y #40).
+"""Pruebas de las gráficas del visualizador de demanda (tareas #38, #40 y #42).
 
 Solo se prueba la parte que no necesita abrir ventanas: la figura con las
 cuatro gráficas, las opciones de granularidad y el dibujo de las curvas. La
@@ -92,3 +92,50 @@ def test_sin_datos_la_grafica_queda_vacia():
     vacias = {"real": None, "programada": None, "prevista": None}
     visualizador.dibujar_grafica(ejes["superpuestas"], "superpuestas", vacias, "1h")
     assert visualizador.TEXTO_SIN_DATOS in [t.get_text() for t in ejes["superpuestas"].texts]
+
+
+def test_los_huecos_se_sombrean():
+    curvas = curvas_de_prueba()
+    curvas["real"] = curvas["real"].copy()
+    curvas["real"].iloc[10:20] = float("nan")
+    _, ejes = visualizador.crear_figura()
+    visualizador.dibujar_grafica(ejes["real"], "real", curvas, "1h")
+    assert len(ejes["real"].patches) == 1
+    assert "Sin dato" in [t.get_text() for t in ejes["real"].get_legend().get_texts()]
+
+
+def test_sin_huecos_no_hay_sombra():
+    _, ejes = visualizador.crear_figura()
+    visualizador.dibujar_grafica(ejes["real"], "real", curvas_de_prueba(), "1h")
+    assert not ejes["real"].patches
+    assert ejes["real"].get_legend() is None
+
+
+@pytest.mark.parametrize(
+    "nombre, curvas, tiene_programada, esperado",
+    [
+        ("programada", "con_datos", False, "TEXTO_SIN_PROGRAMADA"),
+        ("prevista", "sin_prevista", True, "TEXTO_SIN_PREVISTA"),
+        ("real", "vacias", True, "TEXTO_SIN_DATOS"),
+    ],
+)
+def test_cada_grafica_explica_por_que_esta_vacia(nombre, curvas, tiene_programada, esperado):
+    opciones = {
+        "con_datos": curvas_de_prueba(),
+        "sin_prevista": curvas_de_prueba(False),
+        "vacias": {"real": None, "programada": None, "prevista": None},
+    }
+    elegidas = dict(opciones[curvas])
+    if not tiene_programada:
+        elegidas["programada"] = elegidas["programada"] * float("nan")
+    _, ejes = visualizador.crear_figura()
+    visualizador.dibujar_grafica(ejes[nombre], nombre, elegidas, "1h", tiene_programada)
+    assert getattr(visualizador, esperado) in [t.get_text() for t in ejes[nombre].texts]
+
+
+def test_curva_cargada_pero_vacia_en_la_ventana():
+    curvas = curvas_de_prueba()
+    curvas["programada"] = curvas["programada"] * float("nan")
+    _, ejes = visualizador.crear_figura()
+    visualizador.dibujar_grafica(ejes["programada"], "programada", curvas, "1h")
+    assert "No hay datos de la demanda programada" in ejes["programada"].texts[0].get_text()
