@@ -10,6 +10,7 @@ from src.purificacion import (
     menu_consola_inexistentes,
     purificar_serie,
     tratar_inexistentes,
+    vista_previa,
 )
 
 
@@ -115,6 +116,24 @@ class TestPurificarSerie:
     def test_dataframe_vacio(self):
         with pytest.raises(ValueError):
             purificar_serie(pd.DataFrame({"Hora": [], "Real": []}))
+
+    def test_sin_tratar_deja_los_inexistentes(self):
+        datos = crear_datos()
+        datos.loc[[20, 21], "Real"] = np.nan
+        serie, informe = purificar_serie(datos, metodo_inexistentes=None)
+        assert contar_inexistentes(serie) == 2
+        assert informe.inexistentes_totales == 2
+        assert informe.filas_eliminadas == 0
+        assert "sin tratar" in informe.resumen()
+
+    def test_vista_previa(self):
+        texto = vista_previa(crear_datos(), filas=3)
+        assert texto.startswith("Primeras 3 de")
+        assert "Hora" in texto and "Real" in texto and "Columnas y tipos" in texto
+
+    def test_vista_previa_filas_no_validas(self):
+        with pytest.raises(ValueError):
+            vista_previa(crear_datos(), filas=0)
 
     def test_el_informe_se_puede_mostrar(self):
         _, informe = purificar_serie(crear_datos())

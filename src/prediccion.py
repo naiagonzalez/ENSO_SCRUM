@@ -287,7 +287,7 @@ class ModeloRegresion(ModeloBase):
 
     def _caracteristicas(self, indice: pd.DatetimeIndex, serie: pd.Series) -> pd.DataFrame:
         minuto_dia = (indice.hour * 60 + indice.minute) / 1440 * 2 * np.pi
-        dia_anio = indice.dayofyear / 365.25 * 2 * np.pi
+        dia_anio = indice.day_of_year / 365.25 * 2 * np.pi
         datos: dict[str, np.ndarray] = {
             "hora_sen": np.sin(minuto_dia),
             "hora_cos": np.cos(minuto_dia),
@@ -296,7 +296,7 @@ class ModeloRegresion(ModeloBase):
             "festivo": np.fromiter((d in FESTIVOS_NACIONALES for d in indice.date), float, len(indice)),
         }
         for dia in range(7):
-            datos[f"dia_semana_{dia}"] = (indice.dayofweek == dia).astype(float)
+            datos[f"dia_semana_{dia}"] = (indice.day_of_week == dia).astype(float)
         for dias in self.retardos_dias:
             datos[f"demanda_hace_{dias}d"] = serie.reindex(indice - pd.Timedelta(days=dias)).to_numpy()
         return pd.DataFrame(datos, index=indice)
