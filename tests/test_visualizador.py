@@ -1,8 +1,9 @@
-"""Pruebas del diseño del visualizador de demanda (tarea #38).
+"""Pruebas de las gráficas del visualizador de demanda (tareas #38 y #40).
 
 Solo se prueba la parte que no necesita abrir ventanas: la figura con las
-cuatro gráficas y las opciones de granularidad. La ventana en sí necesita
-una pantalla y se prueba a mano.
+cuatro gráficas, las opciones de granularidad y el dibujo de las curvas. La
+ventana en sí necesita una pantalla y se prueba a mano. Los datos (#39 y
+#41) se prueban en test_datos_demanda.py.
 """
 import matplotlib
 
@@ -48,3 +49,46 @@ def test_las_granularidades_son_frecuencias_validas(texto, frecuencia):
 
 def test_granularidad_inicial_valida():
     assert visualizador.GRANULARIDAD_INICIAL in visualizador.GRANULARIDADES
+
+
+def curvas_de_prueba(con_prevista: bool = True) -> dict:
+    indice = pd.date_range("2026-01-25", periods=2 * 288, freq="5min")
+    real = pd.Series(30000.0, index=indice, name="Real")
+    return {
+        "real": real,
+        "programada": (real - 200).rename("Programada"),
+        "prevista": (real + 100).rename("Prevista") if con_prevista else None,
+    }
+
+
+@pytest.mark.parametrize("frecuencia, puntos", [("5min", 576), ("1h", 48), ("1D", 2)])
+def test_cada_grafica_usa_su_granularidad(frecuencia, puntos):
+    _, ejes = visualizador.crear_figura()
+    dibujado = visualizador.dibujar_grafica(ejes["real"], "real", curvas_de_prueba(), frecuencia)
+    assert len(ejes["real"].lines) == 1
+    assert len(ejes["real"].lines[0].get_xdata()) == puntos
+    assert len(dibujado["real"]) == puntos
+
+
+def test_la_superpuesta_tiene_las_tres_curvas_con_leyenda():
+    _, ejes = visualizador.crear_figura()
+    visualizador.dibujar_grafica(ejes["superpuestas"], "superpuestas", curvas_de_prueba(), "1h")
+    eje = ejes["superpuestas"]
+    assert [linea.get_label() for linea in eje.lines] == ["Real", "Programada", "Prevista"]
+    assert [linea.get_color() for linea in eje.lines] == list(visualizador.COLORES.values())
+    assert eje.get_legend() is not None
+
+
+def test_sin_curva_prevista_se_avisa():
+    _, ejes = visualizador.crear_figura()
+    dibujado = visualizador.dibujar_grafica(ejes["prevista"], "prevista", curvas_de_prueba(False), "1h")
+    assert dibujado == {}
+    assert not ejes["prevista"].lines
+    assert visualizador.TEXTO_SIN_PREVISTA in [t.get_text() for t in ejes["prevista"].texts]
+
+
+def test_sin_datos_la_grafica_queda_vacia():
+    _, ejes = visualizador.crear_figura()
+    vacias = {"real": None, "programada": None, "prevista": None}
+    visualizador.dibujar_grafica(ejes["superpuestas"], "superpuestas", vacias, "1h")
+    assert visualizador.TEXTO_SIN_DATOS in [t.get_text() for t in ejes["superpuestas"].texts]
