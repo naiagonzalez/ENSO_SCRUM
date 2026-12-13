@@ -1,7 +1,8 @@
 """Purificación de los datos de demanda antes de crear los modelos (tarea #16).
 
 Convierte el CSV ya cargado en una serie temporal limpia y regular de la
-demanda real. Solo se queda con la columna observada (`Real`), porque los
+demanda real. Solo se queda con la columna observada (`Real` por defecto; en
+la interfaz se puede elegir otra con `columnas_candidatas`), porque los
 requisitos dicen que la demanda prevista y la programada no hacen falta para
 crear los modelos.
 
@@ -88,6 +89,45 @@ def inferir_paso_temporal(indice: pd.DatetimeIndex) -> pd.Timedelta:
     if diferencias.empty:
         raise ValueError("No se pudo determinar el paso temporal: todas las fechas son iguales.")
     return diferencias.mode().iloc[0]
+
+
+def columnas_candidatas(df: pd.DataFrame) -> tuple[list[str], list[str]]:
+    """Columnas que pueden servir de entrada (fecha y hora) y de salida (numéricas).
+
+    La interfaz las ofrece para que el usuario elija con qué columnas se crea
+    el modelo (historia #3). Una columna cuenta como temporal si al menos el
+    90 % de sus primeros valores se pueden leer como fechas.
+    """
+    temporales: list[str] = []
+    numericas: list[str] = []
+    for columna in df.columns:
+        muestra = df[columna].dropna().head(200)
+        if muestra.empty:
+            continue
+        if pd.api.types.is_datetime64_any_dtype(df[columna]):
+            temporales.append(str(columna))
+        elif pd.api.types.is_numeric_dtype(df[columna]) and not pd.api.types.is_bool_dtype(df[columna]):
+            numericas.append(str(columna))
+        else:
+            fechas = pd.to_datetime(muestra.astype(str), errors="coerce", format="mixed")
+            if fechas.notna().mean() >= 0.9:
+                temporales.append(str(columna))
+    return temporales, numericas
+
+
+def columnas_por_defecto(temporales: list[str], numericas: list[str]) -> tuple[str, str]:
+    """Columnas que se proponen al cargar el CSV: Hora y Real si existen.
+
+    Si el CSV no tiene ninguna columna de fechas o ninguna numérica, no se
+    puede crear un modelo y se explica.
+    """
+    if not temporales:
+        raise ValueError("El CSV no tiene ninguna columna con fechas que pueda servir de entrada.")
+    if not numericas:
+        raise ValueError("El CSV no tiene ninguna columna numérica que se pueda predecir.")
+    fecha = "Hora" if "Hora" in temporales else temporales[0]
+    objetivo = "Real" if "Real" in numericas else numericas[0]
+    return fecha, objetivo
 
 
 def contar_inexistentes(serie: pd.Series) -> int:

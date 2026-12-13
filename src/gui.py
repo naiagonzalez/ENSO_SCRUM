@@ -2,10 +2,12 @@
 
 La ventana está organizada en pestañas que siguen el orden de uso:
 
-    1. Datos: cargar el CSV, ver las primeras filas, el informe de la
-       purificación y tratar los valores inexistentes.
+    1. Datos: cargar el CSV, ver las primeras filas, elegir las columnas de
+       entrada y salida, ver el informe de la purificación y tratar los
+       valores inexistentes.
     2. Modelos: separar en entrenamiento y test, crear y comparar los modelos,
-       guardarlos, cargarlos y reentrenarlos.
+       ver la gráfica del modelo elegido, guardarlos, cargarlos y
+       reentrenarlos.
     3. Predicción: prever la demanda desde el final de los datos, en tabla y
        en gráfica.
     4. Visualizador: contrastar la demanda real, la programada y la prevista
@@ -43,12 +45,15 @@ from src.prediccion import (
 )
 from src.purificacion import (
     METODOS_INEXISTENTES,
+    columnas_candidatas,
+    columnas_por_defecto,
     contar_inexistentes,
     purificar_serie,
     tratar_inexistentes,
 )
 
 PESTANA_DATOS, PESTANA_MODELOS, PESTANA_PREDICCION, PESTANA_VISUALIZADOR = range(4)
+TEXTO_GRAFICA_MODELO_VACIA = "Entrena los modelos o elige uno de la tabla\npara ver su curva sobre el periodo de test."
 COLORES_ESTADO = {"info": "", "ok": "#1a7f37", "error": "#c62828"}
 
 
@@ -198,6 +203,22 @@ class VentanaPrediccionDemanda:
         marco_previa.pack(fill=tk.X, pady=(10, 0))
         self.tabla_previa = crear_tabla(marco_previa, alto=5)
 
+        # Columnas con las que se crea el modelo (historia #3).
+        marco_columnas = ttk.LabelFrame(pestana, text="Columnas del modelo", padding=8)
+        marco_columnas.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(marco_columnas, text="Entrada (fecha y hora):").pack(side=tk.LEFT)
+        self.combo_entrada = ttk.Combobox(marco_columnas, state="readonly", width=16)
+        self.combo_entrada.pack(side=tk.LEFT, padx=(6, 18))
+        ttk.Label(marco_columnas, text="Salida (variable a predecir):").pack(side=tk.LEFT)
+        self.combo_salida = ttk.Combobox(marco_columnas, state="readonly", width=16)
+        self.combo_salida.pack(side=tk.LEFT, padx=(6, 18))
+        for combo in (self.combo_entrada, self.combo_salida):
+            combo.bind("<<ComboboxSelected>>", lambda _evento: self.accion_cambiar_columnas())
+        self.lbl_columnas = ttk.Label(
+            marco_columnas, text="Carga un CSV para elegirlas. Por defecto: Hora y Real.", foreground="gray"
+        )
+        self.lbl_columnas.pack(side=tk.LEFT)
+
         inferior = ttk.Frame(pestana)
         inferior.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
 
@@ -264,20 +285,47 @@ class VentanaPrediccionDemanda:
 
         inferior = ttk.Frame(pestana)
         inferior.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        acciones = ttk.LabelFrame(inferior, text="Acciones", padding=10)
+        acciones.pack(side=tk.RIGHT, fill=tk.Y)
+
         marco_info = ttk.LabelFrame(inferior, text="Modelo elegido", padding=8)
-        marco_info.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
-        self.texto_info = tk.Text(marco_info, height=12, wrap=tk.WORD, relief=tk.FLAT, font=("", 11))
+        marco_info.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+        self.texto_info = tk.Text(marco_info, width=32, height=12, wrap=tk.WORD, relief=tk.FLAT, font=("", 11))
         self.texto_info.pack(fill=tk.BOTH, expand=True)
         self._escribir_info("Todavía no hay ningún modelo. Entrena los modelos o carga uno guardado.")
 
-        acciones = ttk.LabelFrame(inferior, text="Acciones", padding=10)
-        acciones.pack(side=tk.LEFT, fill=tk.Y)
+        # Gráfica del modelo elegido sobre el periodo de test (historia #3).
+        self._construir_grafica_modelo(inferior)
+
         for texto, accion in (
             ("Guardar modelo", self.accion_guardar_modelo),
             ("Cargar modelo guardado", self.accion_cargar_modelo),
             ("Reentrenar con los datos actuales", self.accion_reentrenar_modelo),
         ):
             self._boton(acciones, texto, accion).pack(fill=tk.X, pady=3)
+
+    def _construir_grafica_modelo(self, contenedor: tk.Misc) -> None:
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+        marco = ttk.LabelFrame(contenedor, text="Gráfica del modelo en el periodo de test", padding=8)
+        marco.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        self.figura_modelo = Figure(figsize=(6, 3.2), dpi=100, layout="constrained")
+        self.eje_modelo = self.figura_modelo.add_subplot()
+        self._grafica_modelo_vacia()
+        self.lienzo_modelo = FigureCanvasTkAgg(self.figura_modelo, master=marco)
+        barra = NavigationToolbar2Tk(self.lienzo_modelo, marco, pack_toolbar=False)
+        barra.update()
+        barra.pack(side=tk.BOTTOM, fill=tk.X)
+        self.lienzo_modelo.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.lienzo_modelo.draw()
+
+    def _grafica_modelo_vacia(self, texto: str = TEXTO_GRAFICA_MODELO_VACIA) -> None:
+        eje = self.eje_modelo
+        eje.clear()
+        eje.set_xlabel("Hora")
+        eje.set_ylabel("Demanda (MW)")
+        eje.grid(True, alpha=0.3)
+        eje.text(0.5, 0.5, texto, ha="center", va="center", transform=eje.transAxes, color="gray")
 
     def _construir_pestana_prediccion(self) -> None:
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -450,35 +498,72 @@ class VentanaPrediccionDemanda:
 
         try:
             datos = cargar_csv(ruta)
-            serie, informe = purificar_serie(datos, metodo_inexistentes=None)
+            temporales, numericas = columnas_candidatas(datos)
+            entrada, salida = columnas_por_defecto(temporales, numericas)
+            serie, informe = purificar_serie(datos, col_fecha=entrada, col_objetivo=salida, metodo_inexistentes=None)
         except Exception as exc:
             messagebox.showerror("Error al cargar el CSV", f"{exc}\n\nRevisa el archivo y vuelve a intentarlo.")
             self._estado(f"No se pudo cargar el CSV: {exc}", "error")
             return
 
         self.datos = datos
+        self.combo_entrada.config(values=temporales)
+        self.combo_entrada.set(entrada)
+        self.combo_salida.config(values=numericas)
+        self.combo_salida.set(salida)
+        self.lbl_columnas.config(text="Si las cambias, los datos se vuelven a preparar.")
+        self.lbl_csv.config(text=f"{Path(ruta).name}  ·  {len(datos)} filas")
+        rellenar_tabla(self.tabla_previa, datos.head(5))
+        self._preparar_serie(serie, informe)
+
+    def accion_cambiar_columnas(self) -> None:
+        """Vuelve a purificar los datos con las columnas elegidas (historia #3).
+
+        Cambiar de columnas es como empezar con otros datos: se descartan el
+        preprocesado, la separación y los modelos creados con las anteriores.
+        """
+        if self.datos is None:
+            return
+        entrada, salida = self.combo_entrada.get(), self.combo_salida.get()
+        try:
+            serie, informe = purificar_serie(
+                self.datos, col_fecha=entrada, col_objetivo=salida, metodo_inexistentes=None
+            )
+        except ValueError as exc:
+            messagebox.showerror(
+                "Columnas no válidas",
+                f"No se pueden usar '{entrada}' y '{salida}': {exc}\n\nElige otras columnas.",
+            )
+            self._estado(f"Columnas no válidas: {exc}", "error")
+            return
+        self._preparar_serie(serie, informe, f"Columnas elegidas: entrada '{entrada}' y salida '{salida}'.")
+
+    def _preparar_serie(self, serie: pd.Series, informe, origen: str = "CSV cargado.") -> None:
+        """Deja lista la serie sin tratar y avisa de los valores inexistentes."""
         self.serie_sin_tratar = serie
         self.serie = None
         self.train = self.test = None
         self.resultados = []
         self.resultado_activo = None
         self.tabla_modelos.delete(*self.tabla_modelos.get_children())
-
-        self.lbl_csv.config(text=f"{Path(ruta).name}  ·  {len(datos)} filas")
-        rellenar_tabla(self.tabla_previa, datos.head(5))
+        if self.paquete_cargado is None:
+            # Un modelo cargado de un archivo se conserva para poder reentrenarlo con estos datos.
+            self._escribir_info("Todavía no hay ningún modelo. Entrena los modelos o carga uno guardado.")
+        self._grafica_modelo_vacia()
+        self.lienzo_modelo.draw_idle()
         self.lbl_informe.config(text=informe.resumen())
 
         faltan = contar_inexistentes(serie)
         if faltan == 0:
             self.serie = serie
             self.lbl_inexistentes.config(text="No hay valores inexistentes. Los datos están listos.")
-            self._estado("CSV cargado. No hay valores inexistentes: ya puedes pasar a la pestaña Modelos.", "ok")
+            self._estado(f"{origen} No hay valores inexistentes: ya puedes pasar a la pestaña Modelos.", "ok")
             messagebox.showinfo("Preprocesado completado", "No hay valores inexistentes: los datos están listos.")
         else:
             self.lbl_inexistentes.config(
                 text=f"Hay {faltan} valores inexistentes. Elige el tratamiento y pulsa 'Aplicar preprocesado'."
             )
-            self._estado(f"CSV cargado. Hay {faltan} valores inexistentes por tratar.")
+            self._estado(f"{origen} Hay {faltan} valores inexistentes por tratar.")
             messagebox.showwarning(
                 "Valores inexistentes",
                 f"Se han detectado {faltan} valores inexistentes.\n\n"
@@ -756,6 +841,7 @@ class VentanaPrediccionDemanda:
         fondo, texto = ("#1c1c1c", "#fafafa") if oscuro else ("#ffffff", "#1c1c1c")
         self.texto_info.config(background=fondo, foreground=texto, insertbackground=texto)
         for figura, lienzo in (
+            (self.figura_modelo, self.lienzo_modelo),
             (self.figura_prediccion, self.lienzo_prediccion),
             (self.panel_visualizador.figura, self.panel_visualizador.lienzo),
         ):

@@ -32,8 +32,9 @@ La interfaz gráfica usa tkinter, que viene con Python salvo en Homebrew. Si al 
 Desde la carpeta `ENSO_SCRUM`, con el entorno virtual activado:
 
 ```bash
-python src/main.py      # consola: crear modelos o cargar uno guardado
-python -m src.gui       # interfaz gráfica
+python src/main.py        # consola: crear modelos o cargar uno guardado
+python -m src.gui         # interfaz gráfica
+python -m src.gui_minima  # interfaz mínima de prueba (historia #3)
 ```
 
 La interfaz hay que abrirla con `-m src.gui`. Si se lanza como `python src/gui.py` (o con el botón de ejecutar del editor) falla con `No module named 'src'`.
@@ -73,7 +74,7 @@ Hora,Real,Prevista,Programada
 
 Los valores de demanda están en MW, que son las unidades en las que publica REE (el CSV no lo indica en ningún sitio). Los nombres de las columnas tienen que escribirse exactamente así, `Hora` y `Real`, respetando las mayúsculas.
 
-`Prevista` y `Programada` pueden estar en el archivo, pero los modelos no las usan: la purificación se queda solo con `Hora` y `Real`. El visualizador de demanda sí usa `Programada` para dibujar esa curva. Cualquier otra columna se ignora.
+`Prevista` y `Programada` pueden estar en el archivo, pero por defecto los modelos no las usan: la purificación se queda solo con `Hora` y `Real`. En la interfaz se pueden elegir otras columnas de entrada y salida (pestaña Datos). El visualizador de demanda sí usa `Programada` para dibujar esa curva. Cualquier otra columna se ignora.
 
 ## Frecuencia temporal
 
@@ -120,7 +121,7 @@ Esta parte del programa está en `src/purificacion.py` y `src/prediccion.py`. La
 ## Pasos
 
 1. Carga. Se lee el CSV y se muestran las primeras filas para comprobar que se ha leído bien.
-2. Purificación. Solo se usa la demanda `Real`. Se quitan las fechas inválidas y repetidas, se ordena la serie, se rellenan los huecos de la rejilla de 5 minutos y se marcan los valores imposibles y atípicos. Después el usuario decide qué hacer con los valores inexistentes.
+2. Purificación. Solo se usa la demanda `Real` (en la interfaz se puede elegir otra columna). Se quitan las fechas inválidas y repetidas, se ordena la serie, se rellenan los huecos de la rejilla de 5 minutos y se marcan los valores imposibles y atípicos. Después el usuario decide qué hacer con los valores inexistentes.
 3. Separación. La serie se divide en dos ventanas temporales seguidas y sin solaparse: el test es el tramo final (por defecto, el último mes) y el entrenamiento, lo anterior. Nunca se separa al azar.
 4. Creación de los modelos. Cada modelo se entrena solo con la ventana de entrenamiento.
 5. Evaluación. Se recorre el test día a día y cada día se predice entero (288 valores) usando solo los datos anteriores a ese día. Así medimos el error que tendría el modelo prediciendo de verdad un día por delante. Se calculan MAE, RMSE y MAPE, en test y en entrenamiento.
@@ -162,6 +163,30 @@ Con nuestro mejor modelo (gradient boosting) los dos se comportan casi igual: el
 
 Los dos tienen los mismos límites. Al cargar un archivo se ejecuta código, de modo que solo hay que abrir modelos de confianza. Además, un modelo guardado con una versión de scikit-learn puede no cargar bien con otra muy distinta; para saberlo, el archivo apunta las versiones con las que se creó.
 
+# Interfaz gráfica
+
+## Librerías gráficas investigadas
+
+Antes de hacer la interfaz miramos varias librerías de Python para ventanas. Nos fijamos sobre todo en tres cosas: que fuera fácil de aprender en poco tiempo, que funcionara igual en Windows, macOS y Linux, y que se pudieran meter dentro las gráficas de matplotlib.
+
+**Tkinter.** Viene con Python, así que no hay que instalar nada (salvo en el Python de Homebrew, donde hay que añadir `python-tk`). Tiene lo básico: ventanas, botones, cuadros de texto, desplegables, tablas y pestañas, y matplotlib trae una forma directa de meter una gráfica en una ventana (`FigureCanvasTkAgg`). Su punto débil es el aspecto, que por defecto parece de otra época; lo arreglamos con el tema `sv-ttk`, que además da el modo oscuro. Tampoco tiene componentes avanzados y la ventana no se puede tocar desde otro hilo, así que las tareas largas hay que pasarlas por una cola.
+
+**PyQt / PySide.** Usan Qt, una librería muy completa con aspecto nativo, un diseñador visual de ventanas (Qt Designer) y muchos más componentes que Tkinter. A cambio, hay que instalarla aparte, pesa bastante más y cuesta más aprenderla. Además, PyQt tiene licencia GPL (PySide es LGPL), lo que importaría si el programa se quisiera distribuir.
+
+**Kivy.** Está pensada para aplicaciones táctiles y móviles. Dibuja sus propios controles, así que no se parece a una aplicación de escritorio normal, y organiza las ventanas con su propio lenguaje (`.kv`). Para una herramienta de oficina con tablas y formularios no encaja.
+
+**Dear PyGui.** Dibuja con la tarjeta gráfica y sus gráficas son muy rápidas incluso con muchos puntos. Pero funciona de una manera distinta a las demás (la ventana se redibuja entera en cada fotograma) y tiene menos documentación y ejemplos.
+
+Elegimos Tkinter porque no añade dependencias, es la que más se usa para empezar y tiene todo lo que necesitamos para la aplicación, gráficas de matplotlib incluidas. Si el proyecto creciera mucho, PySide sería la alternativa.
+
+## Interfaz mínima
+
+Como primera prueba hicimos una ventana con un título, un cuadro de texto y un botón que, al pulsarlo, muestra en un mensaje lo que se ha escrito. Está en `src/gui_minima.py` y se abre con:
+
+```bash
+python -m src.gui_minima
+```
+
 # Manual de usuario
 
 La aplicación se puede usar desde la consola o desde la interfaz gráfica. Las dos hacen los mismos cálculos, pero el visualizador de demanda solo está en la interfaz. Antes de empezar hay que seguir la guía de instalación y tener un CSV con el formato que se describe en "Formato esperado de los datos". Los dos datasets del campus virtual están en `data/raw` y sirven para probarlo todo.
@@ -188,7 +213,7 @@ Escribe la ruta de un archivo `.joblib` o `.pkl`. Si no existe, está corrupto o
 
 ### 1. Datos
 
-Pulsa "Cargar CSV" y elige el archivo. Aparecen las primeras filas, el informe de la purificación y el número de valores inexistentes. Si hay alguno, elige el tratamiento en el desplegable (con la ventana o la constante si hacen falta) y pulsa "Aplicar preprocesado"; se pide confirmación y, al terminar, se avisa de que ha ido bien. Si no hay ninguno, los datos quedan listos directamente.
+Pulsa "Cargar CSV" y elige el archivo. Aparecen las primeras filas, el informe de la purificación y el número de valores inexistentes. Debajo de las primeras filas se eligen las columnas del modelo: la de entrada, con la fecha y la hora, y la de salida, que es la variable que se va a predecir. Por defecto son `Hora` y `Real`; si las cambias, los datos se vuelven a preparar y se descartan los modelos creados con las anteriores. Si hay alguno, elige el tratamiento en el desplegable (con la ventana o la constante si hacen falta) y pulsa "Aplicar preprocesado"; se pide confirmación y, al terminar, se avisa de que ha ido bien. Si no hay ninguno, los datos quedan listos directamente.
 
 ### 2. Modelos
 
