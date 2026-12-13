@@ -606,7 +606,7 @@ class VentanaPrediccionDemanda:
             title="Guardar modelo",
             defaultextension=".joblib",
             initialdir="models",
-            filetypes=[("Modelo Joblib", "*.joblib")],
+            filetypes=[("Modelo Joblib", "*.joblib"), ("Modelo Pickle", "*.pkl")],
         )
         if not ruta:
             return

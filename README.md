@@ -32,7 +32,7 @@ La interfaz gráfica usa tkinter, que viene con Python salvo en Homebrew. Si al 
 Desde la carpeta `ENSO_SCRUM`, con el entorno virtual activado:
 
 ```bash
-python src/main.py      # subsistema de previsión en modo consola
+python src/main.py      # consola: crear modelos o cargar uno guardado
 python -m src.gui       # interfaz gráfica
 ```
 
@@ -147,6 +147,20 @@ El MAPE de entrenamiento de Holt-Winters (0,46 %) es mucho menor que el de test 
 
 **numpy** la usan las tres anteriores por debajo y nosotros solo para cálculos sueltos (senos y cosenos de la hora y métricas). **joblib** sirve para guardar y cargar los modelos.
 
+
+# Guardar y cargar modelos
+
+Un modelo entrenado se puede guardar en un archivo y recuperar más tarde sin volver a entrenarlo, desde la interfaz (pestaña Modelos) o desde la consola (opción 2 del menú). Al cargarlo se confirma que se ha recuperado bien y se muestran su descripción, el paso temporal, la variable observada, el método con sus hiperparámetros y las métricas. Si el archivo no existe, está corrupto o no contiene un modelo de esta aplicación, se explica el motivo y se puede elegir otro.
+
+El archivo guarda el modelo junto con esa información. El formato lo decide la extensión: `.joblib` usa joblib y `.pkl` usa pickle. Si no se pone ninguna, se guarda como `.joblib`.
+
+## pickle y joblib
+
+Investigamos los dos métodos. pickle es el módulo de la biblioteca estándar de Python que convierte cualquier objeto en bytes (lo serializa) para reconstruirlo después. No hay que instalar nada y sirve para casi cualquier objeto. joblib hace lo mismo, pero está pensado para objetos con arrays de numpy grandes, como muchos modelos de scikit-learn: los guarda de forma más eficiente y permite comprimirlos.
+
+Con nuestro mejor modelo (gradient boosting) los dos se comportan casi igual: el archivo ocupa unos 1,4 MB en ambos casos, y guardar o cargar tarda menos de 30 ms. Con compresión (`compress=3`), joblib lo deja en 631 KB, aunque tarda unas cuatro veces más en guardar. La diferencia se notaría con modelos más grandes, así que usamos joblib por defecto y dejamos pickle como alternativa.
+
+Los dos tienen los mismos límites. Al cargar un archivo se ejecuta código, de modo que solo hay que abrir modelos de confianza. Además, un modelo guardado con una versión de scikit-learn puede no cargar bien con otra muy distinta; para saberlo, el archivo apunta las versiones con las que se creó.
 
 # Manual de usuario
 

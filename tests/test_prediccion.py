@@ -231,6 +231,27 @@ class TestPrevisionYPersistencia:
         for dato in ("Variable observada: Real", "Paso temporal: 15 minutos", "Hiperparámetros", "learning_rate", "MAPE"):
             assert dato in texto
 
+    def test_guardar_y_cargar_con_pickle(self, resultado, serie, tmp_path):
+        ruta = guardar_modelo(resultado, tmp_path / "modelo.pkl")
+        assert ruta.suffix == ".pkl"
+        import pickle
+
+        with ruta.open("rb") as archivo:
+            assert isinstance(pickle.load(archivo), dict)
+        cargado = cargar_modelo(ruta)["modelo"]
+        np.testing.assert_allclose(
+            cargado.predecir(serie, 96).to_numpy(), resultado.modelo.predecir(serie, 96).to_numpy()
+        )
+
+    def test_extension_desconocida_se_guarda_con_joblib(self, resultado, tmp_path):
+        assert guardar_modelo(resultado, tmp_path / "modelo").name == "modelo.joblib"
+
+    def test_pickle_corrupto(self, tmp_path):
+        ruta = tmp_path / "roto.pkl"
+        ruta.write_bytes(b"no es un pickle")
+        with pytest.raises(ValueError, match="corrupto"):
+            cargar_modelo(ruta)
+
     def test_cargar_archivo_inexistente(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             cargar_modelo(tmp_path / "no_existe.joblib")
