@@ -9,7 +9,7 @@ from .data_loader import (
     separar_x_y,
     validar_columnas,
 )
-from .gui import AppPrediccionSeries, lanzar_gui
+from .gui import VentanaPrediccionDemanda, ejecutar_gui
 from .models import (
     calcular_metricas,
     entrenar_modelo,
@@ -49,6 +49,6 @@ __all__ = [
     "listar_modelos_guardados",
     "reentrenar_modelo",
     # gui
-    "AppPrediccionSeries",
-    "lanzar_gui",
+    "VentanaPrediccionDemanda",
+    "ejecutar_gui",
 ]
