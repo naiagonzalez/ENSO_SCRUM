@@ -1,0 +1,6 @@
+@"
+numpy
+pandas
+scikit-learn
+joblib
+"@ | Set-Content -Encoding utf8 requirements.txt
