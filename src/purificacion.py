@@ -67,8 +67,8 @@ class InformePurificacion:
             f"Valores no numéricos: {self.valores_no_numericos}",
             f"Valores imposibles (<= mínimo): {self.valores_imposibles}",
             f"Valores atípicos detectados: {self.atipicos_detectados}",
-            f"Valores inexistentes tratados: {self.inexistentes_totales} "
-            f"(método: {self.metodo_inexistentes})",
+            f"Valores inexistentes detectados: {self.inexistentes_totales} "
+            f"(tratamiento: {self.metodo_inexistentes})",
             f"Filas eliminadas: {self.filas_eliminadas}",
             f"Filas finales: {self.filas_finales}",
         ]
@@ -163,7 +163,7 @@ def purificar_serie(
     df: pd.DataFrame,
     col_fecha: str = "Hora",
     col_objetivo: str = "Real",
-    metodo_inexistentes: MetodoInexistentes = "interpolar",
+    metodo_inexistentes: MetodoInexistentes | None = "interpolar",
     ventana: int = 12,
     valor_constante: float | None = None,
     valor_minimo: float | None = 0.0,
@@ -181,6 +181,9 @@ def purificar_serie(
     pasan a inexistentes. Con None no se aplica.
     `tratar_atipicos`: "inexistente" los convierte en NaN para que se traten
     igual que el resto; "mantener" solo los cuenta en el informe.
+    `metodo_inexistentes=None`: no se tratan los valores inexistentes; la serie
+    se devuelve con sus NaN para que el usuario decida después qué hacer
+    (por ejemplo, con `menu_consola_inexistentes`).
     """
     for columna in (col_fecha, col_objetivo):
         if columna not in df.columns:
@@ -188,7 +191,9 @@ def purificar_serie(
     if df.empty:
         raise ValueError("No hay filas que purificar.")
 
-    informe = InformePurificacion(filas_leidas=len(df), metodo_inexistentes=metodo_inexistentes)
+    informe = InformePurificacion(
+        filas_leidas=len(df), metodo_inexistentes=metodo_inexistentes or "sin tratar todavía"
+    )
 
     fechas = pd.to_datetime(df[col_fecha], errors="coerce")
     valores_crudos = df[col_objetivo]
@@ -235,10 +240,11 @@ def purificar_serie(
 
     informe.inexistentes_totales = contar_inexistentes(serie)
     longitud_antes = len(serie)
-    serie = tratar_inexistentes(serie, metodo_inexistentes, ventana, valor_constante)
+    if metodo_inexistentes is not None:
+        serie = tratar_inexistentes(serie, metodo_inexistentes, ventana, valor_constante)
     informe.filas_eliminadas = longitud_antes - len(serie)
 
-    if serie.empty:
+    if serie.dropna().empty:
         raise ValueError("Después de purificar no queda ningún dato válido.")
 
     serie.index.name = col_fecha
@@ -247,6 +253,18 @@ def purificar_serie(
     informe.desde = serie.index.min()
     informe.hasta = serie.index.max()
     return serie, informe
+
+
+def vista_previa(df: pd.DataFrame, filas: int = 5) -> str:
+    """Primeras filas de los datos cargados, para comprobar que se han leído bien."""
+    if filas < 1:
+        raise ValueError("El número de filas de la vista previa tiene que ser mayor que 0.")
+    tipos = ", ".join(f"{col} ({tipo})" for col, tipo in df.dtypes.astype(str).items())
+    return (
+        f"Primeras {min(filas, len(df))} de {len(df)} filas:\n"
+        f"{df.head(filas).to_string(index=False)}\n"
+        f"Columnas y tipos: {tipos}"
+    )
 
 
 def menu_consola_inexistentes(

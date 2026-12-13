@@ -9,7 +9,15 @@ from .data_loader import (
     separar_x_y,
     validar_columnas,
 )
-from .gui import VentanaPrediccionDemanda, ejecutar_gui
+
+# La interfaz necesita tkinter, que no todas las instalaciones de Python
+# traen (por ejemplo, Python de Homebrew sin python-tk). Si falta, el resto
+# del paquete (consola, purificación, modelos y tests) sigue funcionando.
+try:
+    from .gui import VentanaPrediccionDemanda, ejecutar_gui
+except ImportError:  # pragma: no cover - depende del sistema
+    VentanaPrediccionDemanda = None
+    ejecutar_gui = None
 from .models import (
     calcular_metricas,
     entrenar_modelo,

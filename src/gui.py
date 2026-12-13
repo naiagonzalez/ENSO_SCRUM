@@ -1,7 +1,9 @@
 """Interfaz gráfica para predecir la demanda eléctrica.
 
-Los botones siguen el orden de uso: cargar y purificar el CSV, entrenar y
-comparar los modelos, guardar, cargar, reentrenar y predecir. La lógica está
+Los botones siguen el orden de uso: cargar el CSV (con vista previa y
+purificación), aplicar el tratamiento de los valores inexistentes, separar
+en entrenamiento y test, comparar los modelos, guardar, cargar, reentrenar
+y predecir. La lógica está
 en `purificacion.py` y `prediccion.py`; aquí solo se recogen las opciones del
 usuario y se muestran los resultados. El mensaje sobre si el error cumple el
 objetivo del cliente sale de `feedback.py`.
@@ -29,7 +31,13 @@ from src.prediccion import (
     separar_train_test,
     tabla_resultados,
 )
-from src.purificacion import METODOS_INEXISTENTES, purificar_serie
+from src.purificacion import (
+    METODOS_INEXISTENTES,
+    contar_inexistentes,
+    purificar_serie,
+    tratar_inexistentes,
+    vista_previa,
+)
 
 
 class VentanaPrediccionDemanda:
@@ -40,7 +48,8 @@ class VentanaPrediccionDemanda:
         self.root.title("ENSO_SCRUM - Predicción de Demanda Eléctrica")
         self.root.geometry("980x700")
 
-        self.serie: pd.Series | None = None
+        self.serie_sin_tratar: pd.Series | None = None
+        self.serie: pd.Series | None = None  # serie ya preprocesada
         self.train: pd.Series | None = None
         self.test: pd.Series | None = None
         self.resultados: list[ResultadoEvaluacion] = []
@@ -60,23 +69,37 @@ class VentanaPrediccionDemanda:
 
         ttk.Button(
             barra_archivo,
-            text="1. Cargar y purificar CSV",
+            text="1. Cargar CSV",
             command=self.accion_cargar_csv,
         ).pack(side=tk.LEFT)
 
-        ttk.Label(barra_archivo, text="Valores inexistentes:").pack(side=tk.LEFT, padx=(12, 4))
-        self.combo_inexistentes = ttk.Combobox(
-            barra_archivo, values=list(METODOS_INEXISTENTES), state="readonly", width=11
-        )
-        self.combo_inexistentes.set("interpolar")
-        self.combo_inexistentes.pack(side=tk.LEFT)
-
-        ttk.Label(barra_archivo, text="Constante:").pack(side=tk.LEFT, padx=(8, 4))
-        self.entrada_constante = ttk.Entry(barra_archivo, width=8)
-        self.entrada_constante.pack(side=tk.LEFT)
-
         self.lbl_csv = ttk.Label(barra_archivo, text="CSV: ninguno cargado")
         self.lbl_csv.pack(side=tk.LEFT, padx=(12, 0))
+
+        panel_prepro = ttk.LabelFrame(self.root, text="Preprocesado de valores inexistentes", padding=10)
+        panel_prepro.pack(fill=tk.X, padx=10, pady=(6, 0))
+
+        ttk.Label(panel_prepro, text="Tratamiento:").pack(side=tk.LEFT)
+        self.combo_inexistentes = ttk.Combobox(
+            panel_prepro, values=list(METODOS_INEXISTENTES), state="readonly", width=11
+        )
+        self.combo_inexistentes.set("interpolar")
+        self.combo_inexistentes.pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Label(panel_prepro, text="Ventana (pasos, media/mediana):").pack(side=tk.LEFT)
+        self.entrada_ventana = ttk.Entry(panel_prepro, width=6)
+        self.entrada_ventana.insert(0, "12")
+        self.entrada_ventana.pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Label(panel_prepro, text="Constante:").pack(side=tk.LEFT)
+        self.entrada_constante = ttk.Entry(panel_prepro, width=8)
+        self.entrada_constante.pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Button(
+            panel_prepro,
+            text="Aplicar preprocesado",
+            command=self.accion_aplicar_preprocesado,
+        ).pack(side=tk.LEFT)
 
         panel_config = ttk.LabelFrame(
             self.root, text="Ventanas temporales, métrica y horizonte", padding=10
@@ -101,11 +124,6 @@ class VentanaPrediccionDemanda:
         self.combo_metrica.set("mape")
         self.combo_metrica.grid(row=0, column=5, padx=(4, 12))
 
-        ttk.Button(
-            panel_config,
-            text="2. Entrenar y comparar modelos",
-            command=self.accion_entrenar,
-        ).grid(row=0, column=6)
 
         ttk.Label(panel_config, text="Horizonte de predicción:").grid(
             row=1, column=0, sticky=tk.W, pady=(8, 0)
@@ -116,7 +134,12 @@ class VentanaPrediccionDemanda:
         ttk.Label(
             panel_config,
             text="Tamaños como duración (30D, 12h) o número de pasos (288).",
-        ).grid(row=1, column=2, columnspan=4, sticky=tk.W, pady=(8, 0))
+        ).grid(row=1, column=2, columnspan=2, sticky=tk.W, pady=(8, 0))
+        ttk.Button(
+            panel_config,
+            text="2. Separar, entrenar y comparar modelos",
+            command=self.accion_entrenar,
+        ).grid(row=1, column=4, columnspan=2, sticky=tk.E, pady=(8, 0))
 
         barra_modelos = ttk.Frame(self.root, padding=(10, 4))
         barra_modelos.pack(fill=tk.X)
@@ -174,6 +197,7 @@ class VentanaPrediccionDemanda:
     # ------------------------------------------------------------------
 
     def accion_cargar_csv(self) -> None:
+        """Carga el CSV, enseña las primeras filas y avisa de los valores inexistentes."""
         ruta = filedialog.askopenfilename(
             title="Seleccionar archivo CSV",
             filetypes=[("Archivos CSV", "*.csv"), ("Todos los archivos", "*.*")],
@@ -182,36 +206,84 @@ class VentanaPrediccionDemanda:
             return
 
         try:
-            metodo = self.combo_inexistentes.get().strip() or "interpolar"
-            constante = None
-            if metodo == "constante":
-                texto = self.entrada_constante.get().strip().replace(",", ".")
-                if not texto:
-                    raise ValueError("Has elegido rellenar con una constante: escribe el valor.")
-                constante = float(texto)
-
-            serie, informe = purificar_serie(
-                cargar_csv(ruta),
-                metodo_inexistentes=metodo,
-                valor_constante=constante,
-            )
+            datos = cargar_csv(ruta)
+            serie, informe = purificar_serie(datos, metodo_inexistentes=None)
         except Exception as exc:
-            messagebox.showerror("Error al cargar el CSV", f"{exc}\n\nRevisa el archivo o las opciones y vuelve a intentarlo.")
+            messagebox.showerror("Error al cargar el CSV", f"{exc}\n\nRevisa el archivo y vuelve a intentarlo.")
             return
 
-        self.serie = serie
+        self.serie_sin_tratar = serie
+        self.serie = None
         self.train = self.test = None
         self.resultados = []
         self.resultado_activo = None
 
         self.lbl_csv.config(text=f"CSV: {Path(ruta).name}")
         self.area_texto.delete("1.0", tk.END)
-        self._log(f"--- Datos cargados y purificados: {Path(ruta).name} ---")
+        self._log(f"--- Archivo cargado: {Path(ruta).name} ---")
+        self._log(vista_previa(datos))
+        self._log("\n--- Purificación de los datos ---")
         self._log(informe.resumen())
+
+        faltan = contar_inexistentes(serie)
+        if faltan == 0:
+            self.serie = serie
+            self._log("\n[OK] No hay valores inexistentes. Preprocesado completado.")
+            messagebox.showinfo("Preprocesado completado", "No hay valores inexistentes: los datos están listos.")
+            return
+        self._log(
+            f"\n[Aviso] Hay {faltan} valores inexistentes. Elige el tratamiento y pulsa "
+            "'Aplicar preprocesado'."
+        )
+        messagebox.showwarning(
+            "Valores inexistentes",
+            f"Se han detectado {faltan} valores inexistentes.\n\n"
+            "Elige qué hacer con ellos y pulsa 'Aplicar preprocesado'.",
+        )
+
+    def accion_aplicar_preprocesado(self) -> None:
+        """Aplica el tratamiento elegido a los valores inexistentes, tras confirmarlo."""
+        if self.serie_sin_tratar is None:
+            messagebox.showwarning("Aviso", "Primero carga un archivo CSV.")
+            return
+
+        metodo = self.combo_inexistentes.get().strip() or "interpolar"
+        faltan = contar_inexistentes(self.serie_sin_tratar)
+        if not messagebox.askyesno(
+            "Confirmar preprocesado",
+            f"Se van a tratar {faltan} valores inexistentes con el método '{metodo}'.\n\n¿Aplicar los cambios?",
+        ):
+            self._log("Preprocesado cancelado. Puedes cambiar las opciones y volver a aplicarlo.")
+            return
+
+        try:
+            ventana = int(self.entrada_ventana.get().strip() or "12")
+            constante = None
+            if metodo == "constante":
+                texto = self.entrada_constante.get().strip().replace(",", ".")
+                if not texto:
+                    raise ValueError("Has elegido rellenar con una constante: escribe el valor.")
+                constante = float(texto)
+            serie = tratar_inexistentes(self.serie_sin_tratar, metodo, ventana, constante)
+            if serie.dropna().empty:
+                raise ValueError("Después del preprocesado no queda ningún dato.")
+        except ValueError as exc:
+            messagebox.showerror(
+                "Error en el preprocesado",
+                f"{exc}\n\nCambia las opciones y vuelve a pulsar 'Aplicar preprocesado'.",
+            )
+            return
+
+        self.serie = serie
+        self.train = self.test = None
+        self._log(f"\n[OK] Preprocesado completado con '{metodo}'. Valores resultantes: {len(serie)}")
+        messagebox.showinfo("Preprocesado completado", f"Preprocesado aplicado correctamente ({metodo}).")
 
     def accion_entrenar(self) -> None:
         if self.serie is None:
-            messagebox.showwarning("Aviso", "Primero carga y purifica un archivo CSV.")
+            messagebox.showwarning(
+                "Aviso", "Primero carga el CSV y termina el preprocesado de los valores inexistentes."
+            )
             return
 
         try:
@@ -222,12 +294,17 @@ class VentanaPrediccionDemanda:
             horizonte = self.entrada_horizonte.get().strip() or "1D"
             pd.Timedelta(horizonte)
 
-            self.train, self.test = separar_train_test(self.serie, tam_test, tam_train)
-            self._ocupado(
-                f"\nEntrenamiento: {len(self.train)} valores ({self.train.index.min()} - {self.train.index.max()})"
-                f"\nTest: {len(self.test)} valores ({self.test.index.min()} - {self.test.index.max()})"
-                "\nEntrenando y comparando modelos, puede tardar unos segundos..."
+            try:
+                self.train, self.test = separar_train_test(self.serie, tam_test, tam_train)
+            except ValueError as exc:
+                messagebox.showerror("Error en la separación", f"{exc}\n\nSe cancela la separación.")
+                return
+            self._log(
+                f"\nEntrenamiento: {len(self.train)} filas ({self.train.index.min()} - {self.train.index.max()})"
+                f"\nTest: {len(self.test)} filas ({self.test.index.min()} - {self.test.index.max()})"
+                "\n[OK] Separación realizada correctamente."
             )
+            self._ocupado("Creando y evaluando los modelos, puede tardar unos segundos...")
             self.resultados = crear_y_evaluar_modelos(
                 self.train, self.test, horizonte=horizonte, metrica=metrica
             )
@@ -243,7 +320,13 @@ class VentanaPrediccionDemanda:
         for fallido in (r for r in self.resultados if r.errores):
             self._log(f"No se pudo entrenar {fallido.nombre}: {fallido.errores[0]}")
         self._log(f"\nModelo elegido: {self.resultado_activo.nombre}")
+        self._log(f"Hiperparámetros: {self.resultado_activo.modelo.hiperparametros()}")
         self._mostrar_feedback(self.resultado_activo.metricas_test)
+        messagebox.showinfo(
+            "Modelos creados",
+            f"Modelos creados y evaluados correctamente.\n\nMejor modelo: {self.resultado_activo.nombre}\n"
+            f"MAPE en test: {self.resultado_activo.metricas_test['mape']:.2f} %",
+        )
 
     def accion_guardar_modelo(self) -> None:
         if self.resultado_activo is None:
@@ -304,7 +387,7 @@ class VentanaPrediccionDemanda:
             messagebox.showwarning("Aviso", "Primero entrena o carga un modelo.")
             return
         if self.serie is None:
-            messagebox.showwarning("Aviso", "Primero carga el CSV con los datos nuevos.")
+            messagebox.showwarning("Aviso", "Primero carga el CSV con los datos nuevos y termina el preprocesado.")
             return
 
         if self.paquete_cargado is not None:
@@ -344,7 +427,7 @@ class VentanaPrediccionDemanda:
 
     def accion_predecir_demanda(self) -> None:
         if self.serie is None:
-            messagebox.showwarning("Aviso", "Primero carga y purifica un archivo CSV.")
+            messagebox.showwarning("Aviso", "Primero carga el CSV y termina el preprocesado.")
             return
         modelo = self._modelo_activo()
         if modelo is None:

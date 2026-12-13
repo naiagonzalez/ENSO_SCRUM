@@ -38,7 +38,7 @@ def demanda_sintetica(dias: int = 28, paso: str = "15min", ruido: float = 0.0) -
     indice = pd.date_range("2025-03-03", periods=dias * int(pd.Timedelta("1D") / pd.Timedelta(paso)), freq=paso)
     minuto = indice.hour * 60 + indice.minute
     valor = 28000 + 5000 * np.sin(2 * np.pi * (minuto - 360) / 1440)
-    valor = valor - 3000 * (indice.dayofweek >= 5)
+    valor = valor - 3000 * (indice.day_of_week >= 5)
     if ruido:
         valor = valor + np.random.default_rng(0).normal(0, ruido, len(indice))
     return pd.Series(valor, index=indice, name="Real")
