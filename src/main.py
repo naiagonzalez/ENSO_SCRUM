@@ -7,7 +7,8 @@ Recorre los pasos de la historia uno detrás de otro:
        con un menú, con confirmación y mensaje de éxito.
     3. Separar en entrenamiento y test con ventanas temporales que elige el
        usuario.
-    4. Crear y evaluar los modelos, con su error de entrenamiento y de test.
+    4. Crear y evaluar los modelos, con su error de entrenamiento y de test,
+       y decir si el mejor cumple el objetivo de error del cliente.
     5. Guardar el mejor modelo, si el usuario quiere.
 
 Se ejecuta desde la carpeta del proyecto con:
@@ -27,6 +28,7 @@ if __package__ in (None, ""):
 import pandas as pd  # noqa: E402
 
 from src.data_loader import cargar_csv  # noqa: E402
+from src.feedback import interpretar_metricas  # noqa: E402
 from src.prediccion import (  # noqa: E402
     cargar_modelo,
     crear_y_evaluar_modelos,
@@ -88,6 +90,7 @@ def crear_modelos(
     mejor = resultados[0]
     salida(f"\n[OK] Modelos creados. El mejor es: {mejor.nombre}")
     salida(f"Hiperparámetros: {mejor.modelo.hiperparametros()}")
+    salida(interpretar_metricas(mejor.metricas_test)["mensaje"])
     return mejor
 
 
