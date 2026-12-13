@@ -6,8 +6,8 @@ La ventana está organizada en pestañas que siguen el orden de uso:
        entrada y salida, ver el informe de la purificación y tratar los
        valores inexistentes.
     2. Modelos: separar en entrenamiento y test, crear y comparar los modelos,
-       ver la gráfica del modelo elegido, guardarlos, cargarlos y
-       reentrenarlos.
+       ver la gráfica del modelo elegido y sus ventanas de información,
+       guardarlos, cargarlos y reentrenarlos.
     3. Predicción: prever la demanda desde el final de los datos, en tabla y
        en gráfica.
     4. Visualizador: contrastar la demanda real, la programada y la prevista
@@ -32,7 +32,15 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from src.data_loader import cargar_csv
+from src import grafica_modelo
 from src.feedback import comparar_con_anterior, interpretar_metricas
+from src.info_modelo import (
+    SIN_MODELO,
+    informacion_modelo,
+    texto_descripcion,
+    texto_metodo,
+    texto_metrica,
+)
 from src.prediccion import (
     ResultadoEvaluacion,
     cargar_modelo,
@@ -53,7 +61,7 @@ from src.purificacion import (
 )
 
 PESTANA_DATOS, PESTANA_MODELOS, PESTANA_PREDICCION, PESTANA_VISUALIZADOR = range(4)
-TEXTO_GRAFICA_MODELO_VACIA = "Entrena los modelos o elige uno de la tabla\npara ver su curva sobre el periodo de test."
+TEXTO_GRAFICA_MODELO_VACIA = grafica_modelo.TEXTO_SIN_MODELO
 COLORES_ESTADO = {"info": "", "ok": "#1a7f37", "error": "#c62828"}
 
 
@@ -304,11 +312,31 @@ class VentanaPrediccionDemanda:
         ):
             self._boton(acciones, texto, accion).pack(fill=tk.X, pady=3)
 
+        # Ventanas de información del modelo (historia #3).
+        ttk.Separator(acciones).pack(fill=tk.X, pady=(10, 6))
+        ttk.Label(acciones, text="Información del modelo:").pack(anchor=tk.W, pady=(0, 3))
+        for texto, accion in (
+            ("Descripción", self.accion_info_descripcion),
+            ("Método e hiperparámetros", self.accion_info_metodo),
+            ("Métrica general", self.accion_info_metrica),
+        ):
+            self._boton(acciones, texto, accion).pack(fill=tk.X, pady=3)
+
     def _construir_grafica_modelo(self, contenedor: tk.Misc) -> None:
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
         marco = ttk.LabelFrame(contenedor, text="Gráfica del modelo en el periodo de test", padding=8)
         marco.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        opciones = ttk.Frame(marco)
+        opciones.pack(fill=tk.X)
+        ttk.Label(opciones, text="Ver:").pack(side=tk.LEFT)
+        self.combo_periodo_modelo = ttk.Combobox(
+            opciones, values=list(grafica_modelo.PERIODOS), state="readonly", width=14
+        )
+        self.combo_periodo_modelo.set(grafica_modelo.PERIODO_INICIAL)
+        self.combo_periodo_modelo.bind("<<ComboboxSelected>>", lambda _evento: self._actualizar_grafica_modelo())
+        self.combo_periodo_modelo.pack(side=tk.LEFT, padx=(6, 12))
+        ttk.Label(opciones, text="Línea: predicción · Puntos: observado", foreground="gray").pack(side=tk.LEFT)
         self.figura_modelo = Figure(figsize=(6, 3.2), dpi=100, layout="constrained")
         self.eje_modelo = self.figura_modelo.add_subplot()
         self._grafica_modelo_vacia()
@@ -320,12 +348,25 @@ class VentanaPrediccionDemanda:
         self.lienzo_modelo.draw()
 
     def _grafica_modelo_vacia(self, texto: str = TEXTO_GRAFICA_MODELO_VACIA) -> None:
-        eje = self.eje_modelo
-        eje.clear()
-        eje.set_xlabel("Hora")
-        eje.set_ylabel("Demanda (MW)")
-        eje.grid(True, alpha=0.3)
-        eje.text(0.5, 0.5, texto, ha="center", va="center", transform=eje.transAxes, color="gray")
+        grafica_modelo.preparar_eje_vacio(self.eje_modelo, texto)
+
+    def _actualizar_grafica_modelo(self, resultado: ResultadoEvaluacion | None = None) -> None:
+        """Dibuja la predicción del test frente a los valores observados (historia #3).
+
+        Si no se puede (no hay modelo, el modelo falló o viene de un archivo
+        sin su evaluación), la gráfica explica el motivo.
+        """
+        resultado = resultado or self.resultado_activo
+        if resultado is not None:
+            grafica_modelo.dibujar_evaluacion(
+                self.eje_modelo, resultado, self.serie, self.combo_periodo_modelo.get()
+            )
+        elif self.paquete_cargado is not None:
+            self._grafica_modelo_vacia(grafica_modelo.TEXTO_MODELO_CARGADO)
+        else:
+            self._grafica_modelo_vacia()
+        estilo_figura(self.figura_modelo, self.tema == "dark")
+        self.lienzo_modelo.draw_idle()
 
     def _construir_pestana_prediccion(self) -> None:
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -549,8 +590,7 @@ class VentanaPrediccionDemanda:
         if self.paquete_cargado is None:
             # Un modelo cargado de un archivo se conserva para poder reentrenarlo con estos datos.
             self._escribir_info("Todavía no hay ningún modelo. Entrena los modelos o carga uno guardado.")
-        self._grafica_modelo_vacia()
-        self.lienzo_modelo.draw_idle()
+        self._actualizar_grafica_modelo()
         self.lbl_informe.config(text=informe.resumen())
 
         faltan = contar_inexistentes(serie)
@@ -648,11 +688,16 @@ class VentanaPrediccionDemanda:
         primera = self.tabla_modelos.get_children()[0]
         self.tabla_modelos.selection_set(primera)
         self._estado(f"Modelos creados y evaluados. Mejor modelo: {resultados[0].nombre}.", "ok")
-        messagebox.showinfo(
-            "Modelos creados",
+        texto = (
             f"Modelos creados y evaluados correctamente.\n\nMejor modelo: {resultados[0].nombre}\n"
-            f"MAPE en test: {numero(resultados[0].metricas_test['mape'])} %",
+            f"MAPE en test: {numero(resultados[0].metricas_test['mape'])} %"
         )
+        fallidos = [r for r in resultados if r.errores]
+        if fallidos:
+            texto += "\n\nNo se pudieron crear:\n" + "\n".join(f"- {r.nombre}: {r.errores[0]}" for r in fallidos)
+            messagebox.showwarning("Modelos creados con avisos", texto)
+        else:
+            messagebox.showinfo("Modelos creados", texto)
         self._actualizar_pestanas()
 
     def _al_elegir_modelo(self) -> None:
@@ -663,6 +708,7 @@ class VentanaPrediccionDemanda:
         resultado = self.resultados[indice]
         if resultado.errores:
             self._escribir_info(f"Este modelo no se pudo crear: {resultado.errores[0]}")
+            self._actualizar_grafica_modelo(resultado)
             return
         if resultado is not self.resultado_activo:
             self._elegir_resultado(resultado)
@@ -682,6 +728,7 @@ class VentanaPrediccionDemanda:
             f"MAPE en entrenamiento: {numero(m_train.get('mape', float('nan')))} %\n\n"
             f"{interpretar_metricas(m_test)['mensaje']}"
         )
+        self._actualizar_grafica_modelo()
         self._actualizar_pestanas()
 
     def accion_guardar_modelo(self) -> None:
@@ -725,8 +772,28 @@ class VentanaPrediccionDemanda:
         self.ruta_modelo_actual = ruta
         self.tabla_modelos.selection_remove(*self.tabla_modelos.selection())
         self._escribir_info(f"Archivo: {Path(ruta).name}\n\n{describir_modelo(paquete)}")
+        self._actualizar_grafica_modelo()
         self._estado("Modelo recuperado correctamente.", "ok")
         self._actualizar_pestanas()
+
+    # Ventanas de información del modelo (historia #3)
+
+    def _mostrar_info(self, titulo: str, componer: Callable[[dict[str, Any]], str]) -> None:
+        fuente = self.resultado_activo if self.resultado_activo is not None else self.paquete_cargado
+        if fuente is None:
+            messagebox.showwarning("Sin modelo", SIN_MODELO)
+            self._estado(SIN_MODELO, "error")
+            return
+        messagebox.showinfo(titulo, componer(informacion_modelo(fuente)))
+
+    def accion_info_descripcion(self) -> None:
+        self._mostrar_info("Descripción del modelo", texto_descripcion)
+
+    def accion_info_metodo(self) -> None:
+        self._mostrar_info("Método e hiperparámetros", texto_metodo)
+
+    def accion_info_metrica(self) -> None:
+        self._mostrar_info("Métrica general del modelo", texto_metrica)
 
     def accion_reentrenar_modelo(self) -> None:
         """Vuelve a entrenar el modelo activo con los datos cargados ahora.

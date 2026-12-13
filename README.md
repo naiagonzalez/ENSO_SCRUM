@@ -219,7 +219,11 @@ Pulsa "Cargar CSV" y elige el archivo. Aparecen las primeras filas, el informe d
 
 Escribe el tamaño de la ventana de test (por defecto `30D`, el último mes) y, si quieres, el del entrenamiento. Elige la métrica con la que se ordenan los modelos y si se evalúan a un día o a una semana vista, y pulsa "Entrenar y comparar modelos". Mientras se entrenan, los botones se bloquean y se mueve una barra de progreso, pero la ventana no se queda congelada.
 
-Al terminar aparece una tabla con los modelos, del mejor al peor. Pulsa una fila para elegir ese modelo: a la izquierda se ve su descripción, sus hiperparámetros, sus métricas y si cumple el objetivo del cliente. Con los botones de la derecha puedes guardarlo, cargar uno guardado o reentrenarlo con los datos que tengas cargados en ese momento (en ese caso se compara su error con el que tenía antes).
+Al terminar aparece una tabla con los modelos, del mejor al peor. Si alguno no se ha podido crear (por ejemplo, porque hay pocos datos), se avisa del motivo y su fila sale marcada con "(error)". Pulsa una fila para elegir ese modelo: a la izquierda se ve su descripción, sus hiperparámetros, sus métricas y si cumple el objetivo del cliente. Con los botones de la derecha puedes guardarlo, cargar uno guardado o reentrenarlo con los datos que tengas cargados en ese momento (en ese caso se compara su error con el que tenía antes).
+
+En el centro está la gráfica del modelo elegido en el periodo de test: la línea es lo que predijo y los puntos son la demanda observada en cada paso. Con el desplegable "Ver" eliges si mirar todo el test, la última semana o el último día, y con la barra de debajo puedes hacer zoom. Un modelo cargado desde un archivo no guarda su predicción del test, así que para ver su gráfica hay que reentrenarlo.
+
+Debajo de las acciones hay tres botones que abren una ventana de información cada uno. "Descripción" enseña el modelo, la variable observada, el paso temporal y las fechas de entrenamiento y test; "Método e hiperparámetros", el método, la librería y el valor de cada hiperparámetro; y "Métrica general", el MAPE en test con el MAE, el RMSE y si entra en el objetivo del cliente.
 
 ### 3. Predicción
 
