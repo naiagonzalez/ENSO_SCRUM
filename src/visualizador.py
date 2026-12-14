@@ -6,22 +6,31 @@ curva y una cuarta con las tres superpuestas, cada una con su propia
 granularidad del eje temporal. Va dentro de la pestaña "4. Visualizador" de
 la interfaz principal.
 
-Estado actual (tarea #38, diseño de la interfaz): los controles y las
-gráficas vacías están hechos, y se puede elegir el modelo. Lo que falta lo
-completan las tareas siguientes del sprint:
-    - #39 Implementar obtención de datos: cargar el CSV y generar la curva prevista.
-    - #40 Implementar gráfico de demanda: dibujar las curvas con su granularidad.
-    - #41 Mostrar valores de demanda.
-    - #42 Gestionar ausencia de datos.
-Los métodos que dependen de esas tareas están marcados con su número.
+Tareas de la historia:
+    - #38 Diseño de la interfaz: controles y cuatro gráficas.
+    - #39 Obtención de datos: cargar el CSV con la demanda real y la
+      programada, crear la ventana temporal y generar la curva prevista con
+      el modelo elegido.
+    - #40 Gráfico de demanda: dibujar las curvas con la granularidad de cada
+      gráfica.
+    - #41 Valores de demanda: tabla con la media, la máxima y la mínima de
+      cada curva, desvíos respecto a la real y valores bajo el ratón.
+    - #42 Gestionar ausencia de datos (pendiente).
+La parte de datos, sin interfaz, está en `datos_demanda.py`.
 """
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
+import matplotlib.dates as mdates
+import pandas as pd
 from matplotlib.figure import Figure
+
+from src import datos_demanda as dd
 
 # Opciones del eje temporal: texto que ve el usuario -> frecuencia de pandas.
 GRANULARIDADES: dict[str, str] = {
@@ -46,9 +55,10 @@ COLORES: dict[str, str] = {
     "prevista": "#2ca02c",
 }
 TEXTO_SIN_DATOS = "Sin datos.\nCarga un CSV y genera la curva prevista."
+TEXTO_SIN_PREVISTA = "Sin curva prevista.\nElige un modelo y pulsa 'Generar curva prevista'."
 
 
-def preparar_eje_vacio(eje, titulo: str) -> None:
+def preparar_eje_vacio(eje, titulo: str, aviso: str = TEXTO_SIN_DATOS) -> None:
     """Deja una gráfica vacía con su título, sus ejes y un aviso en el centro."""
     eje.clear()
     eje.set_title(titulo, fontsize=10)
@@ -56,7 +66,7 @@ def preparar_eje_vacio(eje, titulo: str) -> None:
     eje.set_ylabel("Demanda (MW)")
     eje.grid(True, alpha=0.3)
     eje.text(
-        0.5, 0.5, TEXTO_SIN_DATOS,
+        0.5, 0.5, aviso,
         ha="center", va="center", transform=eje.transAxes, color="gray", fontsize=9,
     )
 
@@ -75,6 +85,46 @@ def crear_figura() -> tuple[Figure, dict[str, Any]]:
     return figura, por_nombre
 
 
+def curvas_de_grafica(nombre: str, curvas: dict[str, pd.Series | None]) -> dict[str, pd.Series | None]:
+    """Curvas que van en cada gráfica: la suya, o las tres en la superpuesta."""
+    if nombre == "superpuestas":
+        return dict(curvas)
+    return {nombre: curvas.get(nombre)}
+
+
+def dibujar_grafica(eje, nombre: str, curvas: dict[str, pd.Series | None], frecuencia: str) -> dict[str, pd.Series | None]:
+    """Dibuja en `eje` las curvas de una gráfica, agregadas a `frecuencia` (tarea #40).
+
+    `curvas` tiene las tres curvas ya recortadas a la ventana (o None si
+    todavía no existen). Devuelve lo que se ha dibujado, a la granularidad
+    de la gráfica, para poder consultar después los valores (tarea #41).
+    """
+    propias = curvas_de_grafica(nombre, curvas)
+    agregadas = {clave: dd.agregar(serie, frecuencia) for clave, serie in propias.items()}
+    con_datos = {clave: serie for clave, serie in agregadas.items() if serie is not None and not serie.dropna().empty}
+    if not con_datos:
+        aviso = TEXTO_SIN_PREVISTA if nombre == "prevista" and curvas.get("real") is not None else TEXTO_SIN_DATOS
+        preparar_eje_vacio(eje, GRAFICAS[nombre], aviso)
+        return {}
+
+    eje.clear()
+    eje.set_title(GRAFICAS[nombre], fontsize=10)
+    for clave, serie in con_datos.items():
+        eje.plot(
+            serie.index, serie.to_numpy(), color=COLORES[clave], linewidth=1.2,
+            label=dd.NOMBRES_CURVAS[clave],
+        )
+    eje.set_xlabel("Hora")
+    eje.set_ylabel("Demanda (MW)")
+    eje.grid(True, alpha=0.3)
+    localizador = mdates.AutoDateLocator()
+    eje.xaxis.set_major_locator(localizador)
+    eje.xaxis.set_major_formatter(mdates.ConciseDateFormatter(localizador))
+    if nombre == "superpuestas":
+        eje.legend(loc="best", fontsize=8)
+    return agregadas
+
+
 class PanelVisualizadorDemanda:
     """Panel del visualizador de demanda, dentro de un contenedor de tkinter.
 
@@ -82,6 +132,7 @@ class PanelVisualizadorDemanda:
     pestaña "Modelos" (o None) y su descripción. Se piden cada vez, porque el
     usuario puede entrenar o cargar otro modelo mientras tanto. Desde aquí
     también se puede elegir un modelo guardado en un archivo.
+    `estilizar` adapta la figura al modo claro u oscuro de la ventana.
     """
 
     OPCION_SESION = "Modelo de la pestaña Modelos"
@@ -93,6 +144,7 @@ class PanelVisualizadorDemanda:
         obtener_modelo: Callable[[], Any] = lambda: None,
         obtener_descripcion: Callable[[], str] = lambda: "",
         avisar: Callable[[str, str], None] | None = None,
+        estilizar: Callable[[Figure], None] | None = None,
     ) -> None:
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
@@ -100,22 +152,35 @@ class PanelVisualizadorDemanda:
         self.obtener_modelo = obtener_modelo
         self.obtener_descripcion = obtener_descripcion
         self.avisar = avisar
+        self.estilizar = estilizar
         self.modelo_archivo: Any = None
         self.descripcion_archivo = ""
-        self.datos = None  # demanda real y programada del CSV (tarea #39)
-        self.curva_prevista = None  # curva prevista de la ventana (tarea #39)
+        self.datos: dd.DatosDemanda | None = None  # demanda real y programada del CSV
+        self.ventana: tuple[pd.Timestamp, pd.Timestamp] | None = None
+        self.curva_prevista: pd.Series | None = None
+        self.modelo_prevista: Any = None  # modelo con el que se generó la curva prevista
         self.combos_granularidad: dict[str, ttk.Combobox] = {}
+        self.dibujado: dict[str, dict[str, pd.Series | None]] = {}
+        self._cola: queue.Queue = queue.Queue()
+        self.generando = False
 
         self._construir_controles()
+        self._construir_valores()
 
         self.figura, self.ejes = crear_figura()
         marco_graficas = ttk.Frame(contenedor)
         marco_graficas.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
         self.lienzo = FigureCanvasTkAgg(self.figura, master=marco_graficas)
         # La barra de matplotlib permite hacer zoom, moverse y guardar la imagen.
-        NavigationToolbar2Tk(self.lienzo, marco_graficas).update()
+        # A su derecha se muestran los valores de las curvas bajo el ratón (#41).
+        barra_herramientas = NavigationToolbar2Tk(self.lienzo, marco_graficas, pack_toolbar=False)
+        barra_herramientas.update()
+        barra_herramientas.pack(side=tk.BOTTOM, fill=tk.X)
+        self.lbl_cursor = ttk.Label(barra_herramientas, text=dd.texto_valores(None, {}))
+        self.lbl_cursor.pack(side=tk.RIGHT, padx=(0, 8))
         self.lienzo.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        self.lienzo.draw()
+        self.lienzo.mpl_connect("motion_notify_event", self._al_mover_raton)
+        self._redibujar()
 
     # ------------------------------------------------------------------
     # Construcción
@@ -130,7 +195,7 @@ class PanelVisualizadorDemanda:
         ttk.Button(
             panel_datos, text="Cargar CSV (real y programada)", command=self.accion_cargar_csv
         ).pack(anchor=tk.W)
-        self.lbl_csv = ttk.Label(panel_datos, text="Ningún archivo cargado")
+        self.lbl_csv = ttk.Label(panel_datos, text="Ningún archivo cargado", wraplength=300)
         self.lbl_csv.pack(anchor=tk.W, pady=(4, 0))
 
         panel_modelo = ttk.LabelFrame(barra, text="2. Modelo predictivo", padding=8)
@@ -143,7 +208,6 @@ class PanelVisualizadorDemanda:
         self.combo_modelo.pack(anchor=tk.W)
         self.lbl_modelo = ttk.Label(panel_modelo, text="", wraplength=380)
         self.lbl_modelo.pack(anchor=tk.W, pady=(4, 0))
-        self.actualizar_modelo()
 
         panel_ventana = ttk.LabelFrame(barra, text="3. Ventana temporal", padding=8)
         panel_ventana.pack(side=tk.LEFT, fill=tk.Y)
@@ -156,9 +220,15 @@ class PanelVisualizadorDemanda:
         ttk.Label(panel_ventana, text="Formato: AAAA-MM-DD HH:MM", foreground="gray").grid(
             row=2, column=0, columnspan=2, sticky=tk.W, pady=(2, 0)
         )
-        ttk.Button(
+        self.btn_generar = ttk.Button(
             panel_ventana, text="Generar curva prevista", command=self.accion_generar_curva
-        ).grid(row=3, column=0, columnspan=2, sticky=tk.EW, pady=(6, 0))
+        )
+        self.btn_generar.grid(row=3, column=0, columnspan=2, sticky=tk.EW, pady=(6, 0))
+        self.barra_progreso = ttk.Progressbar(panel_ventana, mode="indeterminate")
+        self.barra_progreso.grid(row=4, column=0, columnspan=2, sticky=tk.EW, pady=(4, 0))
+        self.barra_progreso.grid_remove()
+
+        self.actualizar_modelo()
 
         panel_gran = ttk.LabelFrame(self.contenedor, text="Granularidad del eje temporal", padding=8)
         panel_gran.pack(fill=tk.X, pady=(6, 0))
@@ -170,6 +240,24 @@ class PanelVisualizadorDemanda:
             combo.pack(side=tk.LEFT, padx=(0, 14))
             self.combos_granularidad[nombre] = combo
 
+    def _construir_valores(self) -> None:
+        """Valores de demanda de la ventana (tarea #41), debajo de las gráficas."""
+        marco = ttk.LabelFrame(self.contenedor, text="Valores de demanda en la ventana", padding=8)
+        marco.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        columnas = list(dd.COLUMNAS_VALORES)
+        self.tabla_valores = ttk.Treeview(marco, columns=columnas, show="headings", height=3)
+        for columna in columnas:
+            self.tabla_valores.heading(columna, text=columna)
+            self.tabla_valores.column(columna, width=112, anchor=tk.CENTER)
+        self.tabla_valores.pack(side=tk.LEFT)
+        desvios = ttk.Frame(marco)
+        desvios.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 0))
+        ttk.Label(desvios, text="Desvíos respecto a la demanda real").pack(anchor=tk.W)
+        self.lbl_desvio_prevista = ttk.Label(desvios, text="", wraplength=420)
+        self.lbl_desvio_prevista.pack(anchor=tk.W, pady=(4, 0))
+        self.lbl_desvio_programada = ttk.Label(desvios, text="", wraplength=420)
+        self.lbl_desvio_programada.pack(anchor=tk.W, pady=(4, 0))
+
     # ------------------------------------------------------------------
     # Utilidades
     # ------------------------------------------------------------------
@@ -178,6 +266,10 @@ class PanelVisualizadorDemanda:
         if self.avisar is not None:
             self.avisar(texto, tipo)
 
+    def _error(self, titulo: str, texto: str) -> None:
+        self._estado(texto, "error")
+        messagebox.showerror(titulo, texto)
+
     @property
     def modelo(self) -> Any:
         if self.combo_modelo.get() == self.OPCION_ARCHIVO:
@@ -185,7 +277,11 @@ class PanelVisualizadorDemanda:
         return self.obtener_modelo()
 
     def actualizar_modelo(self) -> None:
-        """Refresca el texto del modelo elegido (por ejemplo, al volver a la pestaña)."""
+        """Refresca el texto del modelo elegido (por ejemplo, al volver a la pestaña).
+
+        Si el modelo ha cambiado desde que se generó la curva prevista, esa
+        curva ya no corresponde al modelo elegido y se quita.
+        """
         if self.combo_modelo.get() == self.OPCION_ARCHIVO:
             texto = self.descripcion_archivo or "Elige un archivo de modelo."
         else:
@@ -194,14 +290,70 @@ class PanelVisualizadorDemanda:
                 "o elige uno guardado en un archivo."
             )
         self.lbl_modelo.config(text=texto)
-
-    def _pendiente(self, accion: str, tarea: str) -> None:
-        self._estado(f"{accion}: se completa en la tarea {tarea}.")
-        messagebox.showinfo("En desarrollo", f"{accion} se completa en la tarea {tarea}.")
+        if self.curva_prevista is not None and self.modelo is not self.modelo_prevista:
+            self.curva_prevista = None
+            self.modelo_prevista = None
+            self._redibujar()
+            self._estado("Has cambiado de modelo: vuelve a generar la curva prevista.")
 
     def granularidad(self, grafica: str) -> str:
         """Frecuencia de pandas elegida para una gráfica (por ejemplo '1h')."""
         return GRANULARIDADES[self.combos_granularidad[grafica].get()]
+
+    def curvas_ventana(self) -> dict[str, pd.Series | None]:
+        """Las tres curvas recortadas a la ventana actual (None si no existen)."""
+        if self.datos is None or self.ventana is None:
+            return {"real": None, "programada": None, "prevista": None}
+        desde, hasta = self.ventana
+        return {
+            "real": dd.recortar(self.datos.real, desde, hasta),
+            "programada": dd.recortar(self.datos.programada, desde, hasta),
+            "prevista": dd.recortar(self.curva_prevista, desde, hasta),
+        }
+
+    def _poner_ventana(self, desde: pd.Timestamp, hasta: pd.Timestamp) -> None:
+        self.ventana = (desde, hasta)
+        for entrada, fecha in ((self.entrada_desde, desde), (self.entrada_hasta, hasta)):
+            entrada.delete(0, tk.END)
+            entrada.insert(0, fecha.strftime(dd.FORMATO_FECHA))
+
+    # ------------------------------------------------------------------
+    # Dibujo (tarea #40) y valores (tarea #41)
+    # ------------------------------------------------------------------
+
+    def _redibujar(self, solo: str | None = None) -> None:
+        curvas = self.curvas_ventana()
+        for nombre, eje in self.ejes.items():
+            if solo is None or solo == nombre:
+                self.dibujado[nombre] = dibujar_grafica(eje, nombre, curvas, self.granularidad(nombre))
+        if self.estilizar is not None:
+            self.estilizar(self.figura)
+        self.lienzo.draw_idle()
+        if solo is None:
+            self._actualizar_valores(curvas)
+
+    def _actualizar_valores(self, curvas: dict[str, pd.Series | None]) -> None:
+        self.tabla_valores.delete(*self.tabla_valores.get_children())
+        if self.datos is None:
+            self.lbl_desvio_prevista.config(text="")
+            self.lbl_desvio_programada.config(text="")
+            return
+        for fila in dd.resumen_valores(curvas).itertuples(index=False):
+            self.tabla_valores.insert("", tk.END, values=list(fila))
+        if curvas["prevista"] is None:
+            self.lbl_desvio_prevista.config(text="Prevista frente a real: genera la curva prevista para compararla.")
+        else:
+            self.lbl_desvio_prevista.config(text=dd.texto_desvio("Prevista", dd.desvio(curvas["real"], curvas["prevista"])))
+        self.lbl_desvio_programada.config(
+            text=dd.texto_desvio("Programada", dd.desvio(curvas["real"], curvas["programada"]))
+        )
+
+    def _al_mover_raton(self, evento) -> None:
+        nombre = next((n for n, eje in self.ejes.items() if eje is evento.inaxes), None)
+        if nombre is None or evento.xdata is None or not self.dibujado.get(nombre):
+            return
+        instante = pd.Timestamp(mdates.num2date(evento.xdata)).tz_localize(None)
+        self.lbl_cursor.config(text=dd.texto_valores(*dd.valores_en(instante, self.dibujado[nombre])))
 
     # ------------------------------------------------------------------
     # Acciones
@@ -233,18 +385,97 @@ class PanelVisualizadorDemanda:
         self.actualizar_modelo()
         self._estado("Modelo cargado correctamente en el visualizador.", "ok")
 
-    def accion_cargar_csv(self) -> None:  # tarea #39
-        self._pendiente("La carga del CSV de demanda real y programada", "#39")
+    def accion_cargar_csv(self) -> None:
+        """Carga la demanda real y la programada y crea la ventana temporal (tarea #39)."""
+        ruta = filedialog.askopenfilename(
+            title="CSV con la demanda real y la programada",
+            initialdir="data",
+            filetypes=[("Archivos CSV", "*.csv"), ("Todos los archivos", "*.*")],
+        )
+        if not ruta:
+            return
+        try:
+            datos = dd.cargar_demanda(ruta)
+            desde, hasta = dd.ventana_por_defecto(datos, self.modelo)
+        except (FileNotFoundError, ValueError) as exc:
+            self._error("Error al cargar el CSV", f"{exc}\n\nRevisa el archivo y vuelve a intentarlo.")
+            return
 
-    def accion_generar_curva(self) -> None:  # tareas #39 y #40
-        if self.modelo is None:
+        self.datos = datos
+        self.curva_prevista = None
+        self.modelo_prevista = None
+        self._poner_ventana(desde, hasta)
+        self.lbl_csv.config(text=datos.resumen())
+        self._redibujar()
+        self._estado(
+            f"CSV cargado. Ventana propuesta: del {desde:%d/%m/%Y %H:%M} al {hasta:%d/%m/%Y %H:%M}. "
+            f"Puedes cambiarla y pulsar 'Generar curva prevista'. {datos.texto_sin_dato()}".strip(),
+            "ok",
+        )
+
+    def accion_generar_curva(self) -> None:
+        """Genera con el modelo elegido la curva prevista de toda la ventana (tarea #39)."""
+        if self.generando:
+            return
+        if self.datos is None:
+            messagebox.showwarning("Faltan los datos", "Primero carga el CSV con la demanda real y la programada.")
+            self._estado("Primero carga el CSV con la demanda real y la programada.", "error")
+            return
+        modelo = self.modelo
+        if modelo is None:
             self._estado("Primero elige un modelo predictivo.", "error")
             messagebox.showwarning("Falta el modelo", "Primero elige un modelo predictivo.")
             return
-        self._pendiente("La generación de la curva prevista", "#39")
+        try:
+            desde = dd.leer_fecha(self.entrada_desde.get(), "Desde")
+            hasta = dd.leer_fecha(self.entrada_hasta.get(), "Hasta")
+            desde, hasta = dd.validar_ventana(self.datos, modelo, desde, hasta)
+        except ValueError as exc:
+            self._error("Ventana temporal no válida", str(exc))
+            return
 
-    def accion_cambiar_granularidad(self, grafica: str) -> None:  # tarea #40
+        self._poner_ventana(desde, hasta)
+        self.curva_prevista = None
+        self._redibujar()
+        datos = self.datos
+        self.generando = True
+        self.btn_generar.state(["disabled"])
+        self.barra_progreso.grid()
+        self.barra_progreso.start(12)
+        self._estado("Generando la curva prevista...")
+
+        def trabajo() -> None:
+            try:
+                self._cola.put(("ok", modelo, dd.generar_prevista(modelo, datos, desde, hasta)))
+            except Exception as exc:  # se muestra al usuario en el hilo de la interfaz
+                self._cola.put(("error", modelo, exc))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+        self.contenedor.after(100, self._esperar_curva)
+
+    def _esperar_curva(self) -> None:
+        try:
+            tipo, modelo, valor = self._cola.get_nowait()
+        except queue.Empty:
+            self.contenedor.after(100, self._esperar_curva)
+            return
+        self.generando = False
+        self.barra_progreso.stop()
+        self.barra_progreso.grid_remove()
+        self.btn_generar.state(["!disabled"])
+        if tipo == "error":
+            self._error("Error al generar la curva prevista", str(valor))
+            return
+        self.curva_prevista = valor
+        self.modelo_prevista = modelo
+        self._redibujar()
+        desde, hasta = self.ventana
         self._estado(
-            f"Granularidad de '{GRAFICAS[grafica]}': {self.combos_granularidad[grafica].get()}. "
-            "Se aplicará al dibujar las curvas (tarea #40)."
+            f"Curva prevista generada: {len(valor)} valores, del {desde:%d/%m/%Y %H:%M} al {hasta:%d/%m/%Y %H:%M}.",
+            "ok",
         )
+
+    def accion_cambiar_granularidad(self, grafica: str) -> None:
+        """Vuelve a dibujar solo la gráfica cuya granularidad ha cambiado (tarea #40)."""
+        self._redibujar(solo=grafica)
+        self._estado(f"Granularidad de '{GRAFICAS[grafica]}': {self.combos_granularidad[grafica].get()}.")

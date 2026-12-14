@@ -320,6 +320,7 @@ class VentanaPrediccionDemanda:
             obtener_modelo=self._modelo_activo,
             obtener_descripcion=self._descripcion_modelo_activo,
             avisar=self._estado,
+            estilizar=lambda figura: estilo_figura(figura, self.tema == "dark"),
         )
 
     # ------------------------------------------------------------------
