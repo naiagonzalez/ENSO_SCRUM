@@ -1,6 +1,8 @@
-"""Subsistema de previsión de demanda en modo consola (historia #1).
+"""Programa en modo consola: crear modelos (historia #1) y cargar modelos guardados (historia #2).
 
-Recorre los pasos de la historia uno detrás de otro:
+Al arrancar muestra un menú con dos opciones.
+
+Opción 1, crear y evaluar modelos. Recorre los pasos de la historia #1:
     1. Cargar el CSV (si falla, explica el motivo y deja elegir otro archivo)
        y enseñar las primeras filas.
     2. Purificar los datos y decidir qué hacer con los valores inexistentes
@@ -9,7 +11,13 @@ Recorre los pasos de la historia uno detrás de otro:
        usuario.
     4. Crear y evaluar los modelos, con su error de entrenamiento y de test,
        y decir si el mejor cumple el objetivo de error del cliente.
-    5. Guardar el mejor modelo, si el usuario quiere.
+    5. Guardar el mejor modelo, si el usuario quiere (.joblib o .pkl).
+
+Opción 2, cargar un modelo guardado (historia #2). Pide la ruta del archivo
+(.joblib o .pkl). Si no existe o está corrupto, lo explica y deja probar con
+otro. Si se carga bien, lo confirma y muestra la descripción del modelo, el
+paso temporal, la variable observada, el método con sus hiperparámetros y
+las métricas.
 
 Se ejecuta desde la carpeta del proyecto con:
     python src/main.py          (o también: python -m src.main)
@@ -31,6 +39,7 @@ from src.data_loader import cargar_csv  # noqa: E402
 from src.feedback import interpretar_metricas  # noqa: E402
 from src.prediccion import (  # noqa: E402
     cargar_modelo,
+    cargar_modelo_desde_consola,
     crear_y_evaluar_modelos,
     describir_modelo,
     guardar_modelo,
@@ -94,13 +103,11 @@ def crear_modelos(
     return mejor
 
 
-def ejecutar(entrada: Entrada = input, salida: Salida = print) -> int:
-    """Flujo completo. Devuelve 0 si termina bien y 1 si el usuario sale antes."""
-    salida("=== ENSO_SCRUM · Subsistema de previsión de demanda ===")
-
+def flujo_crear_modelos(entrada: Entrada = input, salida: Salida = print) -> int:
+    """Flujo de la historia #1. Devuelve 0 si termina bien y 1 si el usuario sale antes."""
     cargado = pedir_csv(entrada, salida)
     if cargado is None:
-        salida("Hasta luego.")
+        salida("Vuelves al menú principal.")
         return 1
     datos, _ = cargado
 
@@ -124,7 +131,9 @@ def ejecutar(entrada: Entrada = input, salida: Salida = print) -> int:
         return 1
 
     if entrada("\n¿Guardar el mejor modelo? (s/n): ").strip().lower() == "s":
-        ruta = entrada("Ruta del archivo (por ejemplo models/modelo_demanda.joblib): ").strip() or "models/modelo_demanda.joblib"
+        ruta = entrada(
+            "Ruta del archivo (.joblib o .pkl, por ejemplo models/modelo_demanda.joblib): "
+        ).strip() or "models/modelo_demanda.joblib"
         try:
             destino = guardar_modelo(mejor, ruta)
         except OSError as exc:
@@ -135,6 +144,34 @@ def ejecutar(entrada: Entrada = input, salida: Salida = print) -> int:
             salida(describir_modelo(cargar_modelo(destino)))
     salida("\nProceso terminado.")
     return 0
+
+
+def flujo_cargar_modelo(entrada: Entrada = input, salida: Salida = print) -> int:
+    """Flujo de la historia #2. Devuelve 0 si se carga un modelo y 1 si se cancela."""
+    salida("\n--- Cargar un modelo guardado ---")
+    return 0 if cargar_modelo_desde_consola(entrada, salida) is not None else 1
+
+
+def ejecutar(entrada: Entrada = input, salida: Salida = print) -> int:
+    """Menú principal. Se repite hasta que el usuario elige salir."""
+    salida("=== ENSO_SCRUM · Predicción de demanda eléctrica ===")
+    opciones = {
+        "1": ("Crear y evaluar modelos a partir de un CSV", flujo_crear_modelos),
+        "2": ("Cargar un modelo guardado", flujo_cargar_modelo),
+    }
+    while True:
+        salida("\n¿Qué quieres hacer?")
+        for clave, (texto, _) in opciones.items():
+            salida(f"  {clave}. {texto}")
+        salida("  3. Salir")
+        opcion = entrada("Opción (1-3): ").strip()
+        if opcion == "3":
+            salida("Hasta luego.")
+            return 0
+        if opcion not in opciones:
+            salida("[Error] Opción no válida. Elige 1, 2 o 3.")
+            continue
+        opciones[opcion][1](entrada, salida)
 
 
 if __name__ == "__main__":

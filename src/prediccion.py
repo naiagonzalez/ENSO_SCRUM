@@ -29,6 +29,7 @@ horas, dentro del objetivo del cliente (1,5 %-2 %).
 """
 from __future__ import annotations
 
+import pickle
 import warnings
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -709,13 +710,22 @@ def generar_curva_prevista(
 # Guardar y cargar modelos (historia #2)
 # --------------------------------------------------------------------------
 
+FORMATOS_MODELO = (".joblib", ".pkl")
+
+
 def guardar_modelo(resultado: ResultadoEvaluacion, ruta: str | Path) -> Path:
-    """Guarda el modelo entrenado con toda su información en un archivo .joblib."""
+    """Guarda el modelo entrenado con toda su información.
+
+    El formato depende de la extensión: `.joblib` (por defecto) usa joblib y
+    `.pkl` usa pickle, la biblioteca estándar de Python. Si la ruta no tiene
+    ninguna de las dos, se guarda como `.joblib`. En el README están las
+    diferencias entre los dos métodos.
+    """
     import sklearn
 
     destino = Path(ruta)
-    if destino.suffix.lower() != ".joblib":
-        destino = destino.with_suffix(".joblib")
+    if destino.suffix.lower() not in FORMATOS_MODELO:
+        destino = destino.with_name(destino.name + ".joblib")
     destino.parent.mkdir(parents=True, exist_ok=True)
     modelo = resultado.modelo
     paquete = {
@@ -737,19 +747,31 @@ def guardar_modelo(resultado: ResultadoEvaluacion, ruta: str | Path) -> Path:
         "guardado_en": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "versiones": {"scikit-learn": sklearn.__version__, "pandas": pd.__version__},
     }
-    joblib.dump(paquete, destino)
+    if destino.suffix.lower() == ".pkl":
+        with destino.open("wb") as archivo:
+            pickle.dump(paquete, archivo, protocol=pickle.HIGHEST_PROTOCOL)
+    else:
+        joblib.dump(paquete, destino)
     return destino
 
 
 def cargar_modelo(ruta: str | Path) -> dict[str, Any]:
-    """Carga un modelo guardado y comprueba que el archivo es válido."""
+    """Carga un modelo guardado (.joblib o .pkl) y comprueba que el archivo es válido.
+
+    Solo hay que abrir modelos de confianza: tanto pickle como joblib pueden
+    ejecutar código al cargar un archivo manipulado.
+    """
     origen = Path(ruta)
     if not origen.exists():
         raise FileNotFoundError(f"No existe el archivo: {origen}")
     if not origen.is_file():
         raise ValueError(f"La ruta no es un archivo: {origen}")
     try:
-        paquete = joblib.load(origen)
+        if origen.suffix.lower() == ".pkl":
+            with origen.open("rb") as archivo:
+                paquete = pickle.load(archivo)
+        else:
+            paquete = joblib.load(origen)
     except Exception as exc:
         raise ValueError(f"Archivo corrupto o con un formato no reconocido: {origen.name}") from exc
     if not isinstance(paquete, dict) or not isinstance(paquete.get("modelo"), ModeloBase):
