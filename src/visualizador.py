@@ -15,7 +15,9 @@ Tareas de la historia:
       gráfica.
     - #41 Valores de demanda: tabla con la media, la máxima y la mínima de
       cada curva, desvíos respecto a la real y valores bajo el ratón.
-    - #42 Gestionar ausencia de datos (pendiente).
+    - #42 Gestionar ausencia de datos: los tramos sin dato se sombrean en
+      gris, cada gráfica explica por qué está vacía y debajo se resume qué
+      falta en la ventana.
 La parte de datos, sin interfaz, está en `datos_demanda.py`.
 """
 from __future__ import annotations
@@ -29,6 +31,7 @@ from typing import Any, Callable
 import matplotlib.dates as mdates
 import pandas as pd
 from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 
 from src import datos_demanda as dd
 
@@ -56,6 +59,22 @@ COLORES: dict[str, str] = {
 }
 TEXTO_SIN_DATOS = "Sin datos.\nCarga un CSV y genera la curva prevista."
 TEXTO_SIN_PREVISTA = "Sin curva prevista.\nElige un modelo y pulsa 'Generar curva prevista'."
+TEXTO_SIN_PROGRAMADA = "El CSV no tiene la columna Programada.\nCarga otro CSV para ver esta curva."
+TEXTO_CURVA_VACIA = "No hay datos de la demanda {curva}\nen esta ventana temporal."
+COLOR_HUECO = "gray"
+
+
+def aviso_sin_datos(nombre: str, curvas: dict[str, pd.Series | None], tiene_programada: bool = True) -> str:
+    """Por qué una gráfica sale vacía (tarea #42)."""
+    if curvas.get("real") is None:
+        return TEXTO_SIN_DATOS
+    if nombre == "prevista" and curvas.get("prevista") is None:
+        return TEXTO_SIN_PREVISTA
+    if nombre == "programada" and not tiene_programada:
+        return TEXTO_SIN_PROGRAMADA
+    if nombre == "superpuestas":
+        return TEXTO_CURVA_VACIA.format(curva="real, programada ni prevista")
+    return TEXTO_CURVA_VACIA.format(curva=dd.NOMBRES_CURVAS.get(nombre, nombre).lower())
 
 
 def preparar_eje_vacio(eje, titulo: str, aviso: str = TEXTO_SIN_DATOS) -> None:
@@ -92,19 +111,22 @@ def curvas_de_grafica(nombre: str, curvas: dict[str, pd.Series | None]) -> dict[
     return {nombre: curvas.get(nombre)}
 
 
-def dibujar_grafica(eje, nombre: str, curvas: dict[str, pd.Series | None], frecuencia: str) -> dict[str, pd.Series | None]:
+def dibujar_grafica(
+    eje, nombre: str, curvas: dict[str, pd.Series | None], frecuencia: str, tiene_programada: bool = True
+) -> dict[str, pd.Series | None]:
     """Dibuja en `eje` las curvas de una gráfica, agregadas a `frecuencia` (tarea #40).
 
     `curvas` tiene las tres curvas ya recortadas a la ventana (o None si
     todavía no existen). Devuelve lo que se ha dibujado, a la granularidad
     de la gráfica, para poder consultar después los valores (tarea #41).
+    Los tramos sin dato se sombrean en gris y, si no hay nada que dibujar,
+    se explica el motivo en el centro de la gráfica (tarea #42).
     """
     propias = curvas_de_grafica(nombre, curvas)
     agregadas = {clave: dd.agregar(serie, frecuencia) for clave, serie in propias.items()}
     con_datos = {clave: serie for clave, serie in agregadas.items() if serie is not None and not serie.dropna().empty}
     if not con_datos:
-        aviso = TEXTO_SIN_PREVISTA if nombre == "prevista" and curvas.get("real") is not None else TEXTO_SIN_DATOS
-        preparar_eje_vacio(eje, GRAFICAS[nombre], aviso)
+        preparar_eje_vacio(eje, GRAFICAS[nombre], aviso_sin_datos(nombre, curvas, tiene_programada))
         return {}
 
     eje.clear()
@@ -114,15 +136,39 @@ def dibujar_grafica(eje, nombre: str, curvas: dict[str, pd.Series | None], frecu
             serie.index, serie.to_numpy(), color=COLORES[clave], linewidth=1.2,
             label=dd.NOMBRES_CURVAS[clave],
         )
+    hay_huecos = sombrear_huecos(eje, {clave: propias[clave] for clave in con_datos})
     eje.set_xlabel("Hora")
     eje.set_ylabel("Demanda (MW)")
     eje.grid(True, alpha=0.3)
     localizador = mdates.AutoDateLocator()
     eje.xaxis.set_major_locator(localizador)
     eje.xaxis.set_major_formatter(mdates.ConciseDateFormatter(localizador))
-    if nombre == "superpuestas":
-        eje.legend(loc="best", fontsize=8)
+    if nombre == "superpuestas" or hay_huecos:
+        manejadores, etiquetas = eje.get_legend_handles_labels()
+        if nombre != "superpuestas":
+            manejadores, etiquetas = [], []
+        if hay_huecos:
+            manejadores.append(Patch(color=COLOR_HUECO, alpha=0.25))
+            etiquetas.append("Sin dato")
+        eje.legend(manejadores, etiquetas, loc="best", fontsize=8)
     return agregadas
+
+
+def sombrear_huecos(eje, curvas: dict[str, pd.Series | None]) -> bool:
+    """Sombrea en gris los tramos sin dato de las curvas (tarea #42).
+
+    Se usan las curvas a su paso original, para marcar el hueco exacto
+    aunque la gráfica esté agregada. Devuelve True si había algún hueco.
+    """
+    hay = False
+    for serie in curvas.values():
+        if serie is None or len(serie) < 2:
+            continue
+        medio_paso = dd.paso_de(serie) / 2
+        for inicio, fin in dd.huecos(serie):
+            eje.axvspan(inicio - medio_paso, fin + medio_paso, color=COLOR_HUECO, alpha=0.25, linewidth=0)
+            hay = True
+    return hay
 
 
 class PanelVisualizadorDemanda:
@@ -197,6 +243,9 @@ class PanelVisualizadorDemanda:
         ).pack(anchor=tk.W)
         self.lbl_csv = ttk.Label(panel_datos, text="Ningún archivo cargado", wraplength=300)
         self.lbl_csv.pack(anchor=tk.W, pady=(4, 0))
+        # Qué datos faltan en la ventana (tarea #42).
+        self.lbl_ausencias = ttk.Label(panel_datos, text="", wraplength=300, foreground="gray")
+        self.lbl_ausencias.pack(anchor=tk.W, pady=(4, 0))
 
         panel_modelo = ttk.LabelFrame(barra, text="2. Modelo predictivo", padding=8)
         panel_modelo.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
@@ -323,9 +372,12 @@ class PanelVisualizadorDemanda:
 
     def _redibujar(self, solo: str | None = None) -> None:
         curvas = self.curvas_ventana()
+        tiene_programada = self.datos is None or self.datos.tiene_programada
         for nombre, eje in self.ejes.items():
             if solo is None or solo == nombre:
-                self.dibujado[nombre] = dibujar_grafica(eje, nombre, curvas, self.granularidad(nombre))
+                self.dibujado[nombre] = dibujar_grafica(
+                    eje, nombre, curvas, self.granularidad(nombre), tiene_programada
+                )
         if self.estilizar is not None:
             self.estilizar(self.figura)
         self.lienzo.draw_idle()
@@ -337,6 +389,7 @@ class PanelVisualizadorDemanda:
         if self.datos is None:
             self.lbl_desvio_prevista.config(text="")
             self.lbl_desvio_programada.config(text="")
+            self.lbl_ausencias.config(text="")
             return
         for fila in dd.resumen_valores(curvas).itertuples(index=False):
             self.tabla_valores.insert("", tk.END, values=list(fila))
@@ -344,9 +397,12 @@ class PanelVisualizadorDemanda:
             self.lbl_desvio_prevista.config(text="Prevista frente a real: genera la curva prevista para compararla.")
         else:
             self.lbl_desvio_prevista.config(text=dd.texto_desvio("Prevista", dd.desvio(curvas["real"], curvas["prevista"])))
-        self.lbl_desvio_programada.config(
-            text=dd.texto_desvio("Programada", dd.desvio(curvas["real"], curvas["programada"]))
-        )
+        if self.datos.tiene_programada:
+            texto_programada = dd.texto_desvio("Programada", dd.desvio(curvas["real"], curvas["programada"]))
+        else:
+            texto_programada = "Programada frente a real: el CSV no tiene la columna Programada."
+        self.lbl_desvio_programada.config(text=texto_programada)
+        self.lbl_ausencias.config(text=dd.texto_ausencias(curvas, self.datos.tiene_programada))
 
     def _al_mover_raton(self, evento) -> None:
         nombre = next((n for n, eje in self.ejes.items() if eje is evento.inaxes), None)
@@ -407,6 +463,8 @@ class PanelVisualizadorDemanda:
         self._poner_ventana(desde, hasta)
         self.lbl_csv.config(text=datos.resumen())
         self._redibujar()
+        if not datos.tiene_programada:
+            messagebox.showwarning("Falta la demanda programada", datos.texto_sin_dato())
         self._estado(
             f"CSV cargado. Ventana propuesta: del {desde:%d/%m/%Y %H:%M} al {hasta:%d/%m/%Y %H:%M}. "
             f"Puedes cambiarla y pulsar 'Generar curva prevista'. {datos.texto_sin_dato()}".strip(),
@@ -470,9 +528,10 @@ class PanelVisualizadorDemanda:
         self.modelo_prevista = modelo
         self._redibujar()
         desde, hasta = self.ventana
+        aviso = dd.aviso_prevista(valor)
         self._estado(
-            f"Curva prevista generada: {len(valor)} valores, del {desde:%d/%m/%Y %H:%M} al {hasta:%d/%m/%Y %H:%M}.",
-            "ok",
+            f"Curva prevista generada: {len(valor)} valores, del {desde:%d/%m/%Y %H:%M} al {hasta:%d/%m/%Y %H:%M}. {aviso}".strip(),
+            "error" if aviso else "ok",
         )
 
     def accion_cambiar_granularidad(self, grafica: str) -> None:

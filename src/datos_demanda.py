@@ -11,6 +11,9 @@ interfaz, para poder probarlo sin abrir ventanas:
 - #41 Valores de demanda: resumen de cada curva en la ventana (media, máxima
   y mínima), desvíos de la prevista y la programada respecto a la real, y
   valores de las tres curvas en un instante.
+- #42 Ausencia de datos: tramos sin dato de cada curva y el aviso que se
+  muestra al usuario. Si el CSV no trae la columna Programada, se carga
+  igual y se avisa.
 
 La columna `Prevista` del CSV es la previsión de REE y no se usa: la curva
 prevista la genera el modelo predictivo, como piden los requisitos.
@@ -28,7 +31,8 @@ from src.data_loader import cargar_csv
 from src.prediccion import calcular_metricas, generar_curva_prevista, paso_de
 from src.purificacion import contar_inexistentes, purificar_serie
 
-COLUMNAS_NECESARIAS = ("Hora", "Real", "Programada")
+COLUMNAS_NECESARIAS = ("Hora", "Real")
+COLUMNA_PROGRAMADA = "Programada"
 DIAS_VENTANA_POR_DEFECTO = 7
 HISTORIA_POR_DEFECTO = pd.Timedelta(days=7)
 FORMATO_FECHA = "%Y-%m-%d %H:%M"
@@ -55,12 +59,15 @@ class DatosDemanda:
     a 0 en el cambio de hora) quedan como NaN y se ven como cortes en la
     gráfica. `historia` es la demanda real ya limpia (atípicos e inexistentes
     interpolados), que es lo que recibe el modelo para predecir.
+    `tiene_programada` es False si el CSV no trae la columna Programada; en
+    ese caso `programada` está entera sin dato.
     """
 
     nombre: str
     real: pd.Series
     programada: pd.Series
     historia: pd.Series
+    tiene_programada: bool = True
 
     @property
     def paso(self) -> pd.Timedelta:
@@ -82,18 +89,25 @@ class DatosDemanda:
 
     def texto_sin_dato(self) -> str:
         """Aviso de los pasos sin dato válido, o cadena vacía si no hay ninguno."""
-        sin_real, sin_prog = contar_inexistentes(self.real), contar_inexistentes(self.programada)
+        sin_real = contar_inexistentes(self.real)
+        if not self.tiene_programada:
+            texto = "El CSV no tiene la columna Programada: solo se compararán la real y la prevista."
+            if sin_real:
+                texto += f" La real tiene {sin_real} pasos sin dato válido (se ven sombreados)."
+            return texto
+        sin_prog = contar_inexistentes(self.programada)
         if not sin_real and not sin_prog:
             return ""
-        return f"Pasos sin dato válido: {sin_real} de la real y {sin_prog} de la programada (se ven como cortes)."
+        return f"Pasos sin dato válido: {sin_real} de la real y {sin_prog} de la programada (se ven sombreados)."
 
 
 def cargar_demanda(ruta: str | Path) -> DatosDemanda:
-    """Lee un CSV con las columnas Hora, Real y Programada.
+    """Lee un CSV con las columnas Hora, Real y, si la tiene, Programada.
 
     Usa el mismo cargador que la pestaña Datos, así que los errores de
     formato son los mismos ("Formato de archivo inválido", "Archivo
-    corrupto"...). Si faltan columnas, lo dice.
+    corrupto"...). Si faltan Hora o Real, lo dice. Si falta Programada, el
+    CSV se carga igual y la curva programada queda sin datos (#42).
     """
     datos = cargar_csv(ruta)
     faltan = [columna for columna in COLUMNAS_NECESARIAS if columna not in datos.columns]
@@ -104,9 +118,13 @@ def cargar_demanda(ruta: str | Path) -> DatosDemanda:
         )
 
     real, _ = purificar_serie(datos, col_objetivo="Real", metodo_inexistentes=None, tratar_atipicos="mantener")
-    programada, _ = purificar_serie(
-        datos, col_objetivo="Programada", metodo_inexistentes=None, tratar_atipicos="mantener"
-    )
+    tiene_programada = COLUMNA_PROGRAMADA in datos.columns
+    if tiene_programada:
+        programada, _ = purificar_serie(
+            datos, col_objetivo=COLUMNA_PROGRAMADA, metodo_inexistentes=None, tratar_atipicos="mantener"
+        )
+    else:
+        programada = pd.Series(np.nan, index=real.index)
     if real.dropna().empty:
         raise ValueError("La columna Real no tiene ningún valor válido.")
     if len(real) < 2:
@@ -117,6 +135,7 @@ def cargar_demanda(ruta: str | Path) -> DatosDemanda:
         real=real.rename("Real"),
         programada=programada.reindex(real.index).rename("Programada"),
         historia=historia.rename("Real"),
+        tiene_programada=tiene_programada,
     )
 
 
@@ -213,6 +232,65 @@ def generar_prevista(modelo: Any, datos: DatosDemanda, desde: pd.Timestamp, hast
     desde, hasta = validar_ventana(datos, modelo, desde, hasta)
     prevista = generar_curva_prevista(modelo, datos.historia, desde, hasta)
     return prevista.loc[desde:hasta].rename("Prevista")
+
+
+# --------------------------------------------------------------------------
+# Tarea #42: ausencia de datos
+# --------------------------------------------------------------------------
+
+def huecos(serie: pd.Series | None) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Tramos seguidos sin dato de una curva, como (primer paso, último paso)."""
+    if serie is None or serie.empty:
+        return []
+    vacio = serie.isna().to_numpy()
+    tramos = []
+    inicio = None
+    for posicion, falta in enumerate(vacio):
+        if falta and inicio is None:
+            inicio = posicion
+        elif not falta and inicio is not None:
+            tramos.append((serie.index[inicio], serie.index[posicion - 1]))
+            inicio = None
+    if inicio is not None:
+        tramos.append((serie.index[inicio], serie.index[-1]))
+    return tramos
+
+
+def aviso_prevista(prevista: pd.Series | None) -> str:
+    """Aviso si el modelo no ha podido dar valor en algún paso de la ventana."""
+    if prevista is None or prevista.empty:
+        return ""
+    faltan = int(prevista.isna().sum())
+    if not faltan:
+        return ""
+    return f"Ojo: la curva prevista tiene {faltan} pasos sin valor (se ven sombreados)."
+
+
+def texto_ausencias(curvas: dict[str, pd.Series | None], tiene_programada: bool = True) -> str:
+    """Resumen de los datos que faltan en la ventana, curva a curva."""
+    partes = []
+    for clave, serie in curvas.items():
+        nombre = NOMBRES_CURVAS.get(clave, clave)
+        if serie is None:
+            continue
+        if clave == "programada" and not tiene_programada:
+            partes.append("Programada: el CSV no tiene esta columna")
+            continue
+        faltan = int(serie.isna().sum())
+        if not faltan:
+            continue
+        tramos = len(huecos(serie))
+        if faltan == len(serie):
+            partes.append(f"{nombre}: sin ningún dato en la ventana")
+        else:
+            duracion = _texto_duracion(faltan * paso_de(serie)) if len(serie) > 1 else f"{faltan} pasos"
+            partes.append(
+                f"{nombre}: {faltan} pasos sin dato ({duracion}) en {tramos} "
+                + ("tramo" if tramos == 1 else "tramos")
+            )
+    if not partes:
+        return "Ventana completa: ninguna curva tiene huecos."
+    return "Faltan datos en la ventana. " + "; ".join(partes) + "."
 
 
 # --------------------------------------------------------------------------
@@ -328,10 +406,25 @@ def texto_valores(momento: pd.Timestamp | None, valores: dict[str, float | None]
 
 def _texto_paso(duracion: pd.Timedelta) -> str:
     minutos = int(duracion / pd.Timedelta(minutes=1))
-    if minutos % 1440 == 0:
+    if minutos and minutos % 1440 == 0:
         dias = minutos // 1440
         return f"{dias} día" if dias == 1 else f"{dias} días"
-    if minutos % 60 == 0:
+    if minutos and minutos % 60 == 0:
         horas = minutos // 60
         return f"{horas} hora" if horas == 1 else f"{horas} horas"
     return f"{minutos} minutos"
+
+
+def _texto_duracion(duracion: pd.Timedelta) -> str:
+    """Duración en días, horas y minutos, por ejemplo '6 h 5 min' o '1 día 2 h'."""
+    minutos = int(duracion / pd.Timedelta(minutes=1))
+    dias, resto = divmod(minutos, 1440)
+    horas, minutos = divmod(resto, 60)
+    partes = []
+    if dias:
+        partes.append(f"{dias} día" if dias == 1 else f"{dias} días")
+    if horas:
+        partes.append(f"{horas} h")
+    if minutos or not partes:
+        partes.append(f"{minutos} min")
+    return " ".join(partes)

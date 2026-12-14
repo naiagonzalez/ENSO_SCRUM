@@ -1,8 +1,8 @@
 """Pruebas de los datos del visualizador de demanda (src/datos_demanda.py).
 
 Cubren las tareas #39 (cargar el CSV, crear la ventana y generar la curva
-prevista), #40 (agregar las curvas a la granularidad de cada gráfica) y #41
-(valores y desvíos de demanda). No necesitan tkinter. La de integración usa
+prevista), #40 (agregar las curvas a la granularidad de cada gráfica), #41
+(valores y desvíos de demanda) y #42 (ausencia de datos). No necesitan tkinter. La de integración usa
 el dataset real del campus virtual.
 """
 from pathlib import Path
@@ -59,9 +59,16 @@ class TestCargarDemanda:
         assert "960 pasos de 15 minutos" in datos.resumen()
         assert datos.texto_sin_dato() == ""
 
-    def test_falta_la_programada(self, tmp_path):
+    def test_sin_programada_se_carga_con_aviso(self, tmp_path):
         ruta = escribir_csv(tmp_path / "sin_programada.csv", columnas=("Hora", "Real"))
-        with pytest.raises(ValueError, match="faltan las columnas Programada"):
+        datos = dd.cargar_demanda(ruta)
+        assert not datos.tiene_programada
+        assert datos.programada.isna().all()
+        assert "no tiene la columna Programada" in datos.texto_sin_dato()
+
+    def test_falta_la_real(self, tmp_path):
+        ruta = escribir_csv(tmp_path / "sin_real.csv", columnas=("Hora", "Programada"))
+        with pytest.raises(ValueError, match="faltan las columnas Real"):
             dd.cargar_demanda(ruta)
 
     def test_archivo_que_no_existe(self, tmp_path):
@@ -213,6 +220,53 @@ class TestValores:
 
     def test_valores_fuera_de_la_ventana(self, datos):
         assert dd.valores_en(pd.Timestamp("2030-01-01"), {"real": datos.real}) == (None, {})
+
+
+# --------------------------------------------------------------------------
+# Tarea #42: ausencia de datos
+# --------------------------------------------------------------------------
+
+class TestAusencias:
+    def test_huecos_seguidos(self, datos):
+        serie = datos.real.copy()
+        serie.iloc[[3, 4, 5, 10]] = np.nan
+        tramos = dd.huecos(serie)
+        assert tramos == [(serie.index[3], serie.index[5]), (serie.index[10], serie.index[10])]
+
+    def test_hueco_al_final(self, datos):
+        serie = datos.real.copy()
+        serie.iloc[-2:] = np.nan
+        assert dd.huecos(serie) == [(serie.index[-2], serie.index[-1])]
+
+    def test_sin_huecos(self, datos):
+        assert dd.huecos(datos.real) == []
+        assert dd.huecos(None) == []
+        assert "Ventana completa" in dd.texto_ausencias({"real": datos.real, "programada": datos.programada})
+
+    def test_texto_de_lo_que_falta(self, datos):
+        programada = datos.programada.copy()
+        programada.iloc[:4] = np.nan
+        texto = dd.texto_ausencias({"real": datos.real, "programada": programada, "prevista": None})
+        assert "Programada: 4 pasos sin dato (1 h) en 1 tramo" in texto
+        assert "Real" not in texto
+
+    def test_curva_entera_sin_datos_y_sin_columna(self, datos):
+        vacia = datos.real * np.nan
+        assert "sin ningún dato" in dd.texto_ausencias({"real": vacia})
+        assert "no tiene esta columna" in dd.texto_ausencias({"programada": vacia}, tiene_programada=False)
+
+    @pytest.mark.parametrize(
+        "duracion, texto",
+        [("5min", "5 min"), ("365min", "6 h 5 min"), ("1D", "1 día"), ("50h", "2 días 2 h")],
+    )
+    def test_duracion_de_los_huecos(self, duracion, texto):
+        assert dd._texto_duracion(pd.Timedelta(duracion)) == texto
+
+    def test_aviso_de_prevista_incompleta(self, datos):
+        prevista = datos.real.copy()
+        assert dd.aviso_prevista(prevista) == ""
+        prevista.iloc[:2] = np.nan
+        assert "2 pasos sin valor" in dd.aviso_prevista(prevista)
 
 
 @pytest.mark.integration

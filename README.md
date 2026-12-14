@@ -73,7 +73,7 @@ Hora,Real,Prevista,Programada
 
 Los valores de demanda están en MW, que son las unidades en las que publica REE (el CSV no lo indica en ningún sitio). Los nombres de las columnas tienen que escribirse exactamente así, `Hora` y `Real`, respetando las mayúsculas.
 
-`Prevista` y `Programada` pueden estar en el archivo, pero los modelos no las usan: la purificación se queda solo con `Hora` y `Real`. Cualquier otra columna también se ignora.
+`Prevista` y `Programada` pueden estar en el archivo, pero los modelos no las usan: la purificación se queda solo con `Hora` y `Real`. El visualizador de demanda sí usa `Programada` para dibujar esa curva. Cualquier otra columna se ignora.
 
 ## Frecuencia temporal
 
@@ -124,7 +124,7 @@ Esta parte del programa está en `src/purificacion.py` y `src/prediccion.py`. La
 3. Separación. La serie se divide en dos ventanas temporales seguidas y sin solaparse: el test es el tramo final (por defecto, el último mes) y el entrenamiento, lo anterior. Nunca se separa al azar.
 4. Creación de los modelos. Cada modelo se entrena solo con la ventana de entrenamiento.
 5. Evaluación. Se recorre el test día a día y cada día se predice entero (288 valores) usando solo los datos anteriores a ese día. Así medimos el error que tendría el modelo prediciendo de verdad un día por delante. Se calculan MAE, RMSE y MAPE, en test y en entrenamiento.
-6. Guardado. El mejor modelo se puede guardar en un archivo `.joblib` junto con su descripción, el paso temporal, la variable observada, los hiperparámetros y las métricas.
+6. Guardado. El mejor modelo se puede guardar en un archivo `.joblib` o `.pkl` junto con su descripción, el paso temporal, la variable observada, los hiperparámetros y las métricas.
 
 ## Modelos
 
@@ -164,7 +164,53 @@ Los dos tienen los mismos límites. Al cargar un archivo se ejecuta código, de 
 
 # Manual de usuario
 
-Pendiente de redactar cuando la aplicación esté terminada.
+La aplicación se puede usar desde la consola o desde la interfaz gráfica. Las dos hacen los mismos cálculos, pero el visualizador de demanda solo está en la interfaz. Antes de empezar hay que seguir la guía de instalación y tener un CSV con el formato que se describe en "Formato esperado de los datos". Los dos datasets del campus virtual están en `data/raw` y sirven para probarlo todo.
+
+## Desde la consola
+
+`python src/main.py` abre un menú con tres opciones. Al terminar cualquiera de ellas se vuelve al menú, hasta que se elige la 3 (salir).
+
+### Opción 1: crear y evaluar modelos
+
+1. Escribe la ruta del CSV. Si el archivo no existe o no es válido, se explica el error y se vuelve a pedir; si dejas la ruta vacía, vuelves al menú. Cuando se lee bien, aparecen las primeras filas para comprobar que se ha leído correctamente.
+2. Se muestra el informe de la purificación (fechas repetidas o inválidas, huecos, valores atípicos) y, si hay valores inexistentes, cuántos son. Eliges qué hacer con ellos: eliminar las filas, rellenarlos con la media o la mediana de una ventana (te pide cuántos pasos), con un valor constante (te pide el valor) o interpolarlos. Antes de aplicarlo pide confirmación (s/n). Si algo falla, explica el motivo y puedes elegir otra opción.
+3. Separación en entrenamiento y test. Te pide el tamaño de las dos ventanas, como duración (`30D`, `12h`) o como número de pasos (`288`). Si dejas vacío el entrenamiento, se usa todo lo anterior al test. Si no hay datos suficientes, se cancela con un mensaje y puedes probar con otros tamaños.
+4. Se crean y evalúan los cuatro modelos. Sale una tabla ordenada de mejor a peor con el MAE, el RMSE y el MAPE de cada uno, los hiperparámetros del mejor y un mensaje que dice si su error entra en el objetivo del cliente.
+5. Por último te pregunta si quieres guardar el mejor modelo. Si dices que sí, escribe la ruta terminada en `.joblib` o `.pkl` (si la dejas vacía, se guarda en `models/modelo_demanda.joblib`). Después se vuelve a abrir el archivo para comprobar que se ha guardado bien.
+
+### Opción 2: cargar un modelo guardado
+
+Escribe la ruta de un archivo `.joblib` o `.pkl`. Si no existe, está corrupto o no es un modelo de esta aplicación, se explica el error y se vuelve a pedir otra ruta; con la ruta vacía se cancela. Si se carga bien, aparece "Modelo recuperado correctamente." seguido de la descripción del modelo, el paso temporal, la variable observada, el método con sus hiperparámetros y las métricas.
+
+## Desde la interfaz gráfica
+
+`python -m src.gui` abre una ventana con cuatro pestañas que siguen el orden de uso. Las pestañas Modelos y Predicción están bloqueadas hasta que se termina el paso anterior. Abajo hay una barra de estado que dice qué ha pasado en cada momento (en verde si ha ido bien y en rojo si hay un error), y arriba a la derecha el botón de modo oscuro.
+
+### 1. Datos
+
+Pulsa "Cargar CSV" y elige el archivo. Aparecen las primeras filas, el informe de la purificación y el número de valores inexistentes. Si hay alguno, elige el tratamiento en el desplegable (con la ventana o la constante si hacen falta) y pulsa "Aplicar preprocesado"; se pide confirmación y, al terminar, se avisa de que ha ido bien. Si no hay ninguno, los datos quedan listos directamente.
+
+### 2. Modelos
+
+Escribe el tamaño de la ventana de test (por defecto `30D`, el último mes) y, si quieres, el del entrenamiento. Elige la métrica con la que se ordenan los modelos y si se evalúan a un día o a una semana vista, y pulsa "Entrenar y comparar modelos". Mientras se entrenan, los botones se bloquean y se mueve una barra de progreso, pero la ventana no se queda congelada.
+
+Al terminar aparece una tabla con los modelos, del mejor al peor. Pulsa una fila para elegir ese modelo: a la izquierda se ve su descripción, sus hiperparámetros, sus métricas y si cumple el objetivo del cliente. Con los botones de la derecha puedes guardarlo, cargar uno guardado o reentrenarlo con los datos que tengas cargados en ese momento (en ese caso se compara su error con el que tenía antes).
+
+### 3. Predicción
+
+Elige el horizonte (12 horas, 1, 2 o 7 días) y pulsa "Predecir demanda". Se predice desde el final de los datos con el modelo elegido: a la izquierda salen los valores previstos hora a hora y a la derecha una gráfica con la demanda real de los dos últimos días y la prevista.
+
+### 4. Visualizador de demanda
+
+Sirve para comparar en una misma ventana temporal la demanda real, la programada por REE y la prevista por un modelo.
+
+1. Pulsa "Cargar CSV (real y programada)". El CSV necesita las columnas `Hora` y `Real`, y también `Programada` para ver esa curva. Si falta, se carga igual y se avisa. Se propone como ventana la última semana del archivo.
+2. Elige el modelo: el de la pestaña Modelos o uno guardado en un archivo.
+3. Si quieres, cambia las fechas "Desde" y "Hasta" (formato `AAAA-MM-DD HH:MM`) y pulsa "Generar curva prevista". El modelo necesita datos anteriores a la ventana (hasta una semana, según el modelo); si no los hay, o las fechas no son válidas, se explica el motivo.
+
+Hay cuatro gráficas: una por curva y otra con las tres juntas. Cada una tiene su propia granularidad en el eje temporal (5 minutos, 15 minutos, 1 hora o 1 día), que se cambia con los desplegables de encima. Con la barra de debajo se puede hacer zoom, moverse y guardar la imagen, y al pasar el ratón por una gráfica se leen los valores de las tres curvas en ese instante.
+
+Debajo de las gráficas hay una tabla con la media, la máxima y la mínima de cada curva y a qué hora se dieron, y lo que se desvían la prevista y la programada de la real. Los tramos en los que falta algún dato salen sombreados en gris, y en el recuadro de datos se resume qué falta en la ventana.
 
 # Autoría y derechos de utilización 
 
