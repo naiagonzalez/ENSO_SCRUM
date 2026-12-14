@@ -1,7 +1,8 @@
 """Pruebas de la ventana principal (src/gui.py) que abren tkinter de verdad.
 
-Cubren la selección de columnas de entrada y salida y la zona de la gráfica
-del modelo (historia #3, tarea #30). Se saltan si no hay pantalla.
+Cubren la historia #3: la selección de columnas de entrada y salida y la
+zona de la gráfica (tarea #30), la gráfica del modelo (#34), las ventanas de
+información (#35) y los errores (#36). Se saltan si no hay pantalla.
 """
 import pytest
 
@@ -51,3 +52,80 @@ def test_csv_sin_columna_de_fechas(ventana, dialogos, tmp_path):
 def test_la_grafica_del_modelo_empieza_vacia(ventana):
     textos = [t.get_text() for t in ventana.eje_modelo.texts]
     assert gui.TEXTO_GRAFICA_MODELO_VACIA in textos
+
+
+# --------------------------------------------------------------------------
+# Historia #3, tareas #34 a #36: gráfica, ventanas de información y errores
+# --------------------------------------------------------------------------
+
+def entrenar(ventana, raiz_tk, dialogos, ruta, test="2D"):
+    cargar(ventana, dialogos, ruta)
+    ventana.entrada_test.delete(0, "end")
+    ventana.entrada_test.insert(0, test)
+    ventana.accion_entrenar()
+    import time
+
+    limite = time.monotonic() + 60
+    while ventana.trabajando and time.monotonic() < limite:
+        raiz_tk.update()
+        time.sleep(0.01)
+    raiz_tk.update()
+    assert not ventana.trabajando
+
+
+@pytest.mark.parametrize(
+    "accion", ["accion_info_descripcion", "accion_info_metodo", "accion_info_metrica"]
+)
+def test_ventanas_de_informacion_sin_modelo(ventana, dialogos, accion):
+    getattr(ventana, accion)()
+    assert dialogos.mensajes[-1] == ("showwarning", "Sin modelo", gui.SIN_MODELO)
+
+
+def test_tras_entrenar_se_ve_la_grafica_y_la_informacion(ventana, raiz_tk, dialogos, tmp_path):
+    entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "demanda.csv"))
+    assert dialogos.mensajes[-1][:2] == ("showinfo", "Modelos creados")
+    assert len(ventana.eje_modelo.lines) == 1 and len(ventana.eje_modelo.collections) == 1
+
+    ventana.accion_info_descripcion()
+    ventana.accion_info_metodo()
+    ventana.accion_info_metrica()
+    titulos = [m[1] for m in dialogos.mensajes[-3:]]
+    assert titulos == ["Descripción del modelo", "Método e hiperparámetros", "Métrica general del modelo"]
+    assert "Paso temporal: 15 minutos" in dialogos.mensajes[-3][2]
+    assert "Hiperparámetros:" in dialogos.mensajes[-2][2]
+    assert dialogos.mensajes[-1][2].startswith("Métrica general (MAPE en test")
+
+
+def test_cambiar_el_periodo_de_la_grafica(ventana, raiz_tk, dialogos, tmp_path):
+    entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "demanda.csv"))
+    ventana.combo_periodo_modelo.set("Último día")
+    ventana._actualizar_grafica_modelo()
+    assert len(ventana.eje_modelo.collections[0].get_offsets()) == 96
+    ventana.combo_periodo_modelo.set("Todo el test")
+    ventana._actualizar_grafica_modelo()
+    assert len(ventana.eje_modelo.collections[0].get_offsets()) == 2 * 96
+
+
+def test_modelos_que_no_se_pudieron_crear(ventana, raiz_tk, dialogos, tmp_path):
+    entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "corto.csv", dias=6))
+    tipo, titulo, texto = dialogos.mensajes[-1]
+    assert (tipo, titulo) == ("showwarning", "Modelos creados con avisos")
+    assert "No se pudieron crear:" in texto and "Hacen falta más datos" in texto
+
+    fallido = next(i for i, r in enumerate(ventana.resultados) if r.errores)
+    fila = ventana.tabla_modelos.get_children()[fallido]
+    ventana.tabla_modelos.selection_set(fila)
+    ventana._al_elegir_modelo()
+    assert any(t.get_text().startswith("Este modelo no se pudo crear") for t in ventana.eje_modelo.texts)
+
+
+def test_modelo_cargado_de_un_archivo(ventana, raiz_tk, dialogos, tmp_path):
+    from src.prediccion import guardar_modelo
+
+    entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "demanda.csv"))
+    ruta = guardar_modelo(ventana.resultado_activo, tmp_path / "modelo.pkl")
+    dialogos.archivos.append(str(ruta))
+    ventana.accion_cargar_modelo()
+    assert gui.grafica_modelo.TEXTO_MODELO_CARGADO in [t.get_text() for t in ventana.eje_modelo.texts]
+    ventana.accion_info_metrica()
+    assert dialogos.mensajes[-1][1] == "Métrica general del modelo"
