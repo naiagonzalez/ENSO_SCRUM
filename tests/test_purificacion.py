@@ -4,6 +4,8 @@ import pandas as pd
 import pytest
 
 from src.purificacion import (
+    columnas_candidatas,
+    columnas_por_defecto,
     contar_inexistentes,
     detectar_atipicos,
     inferir_paso_temporal,
@@ -236,3 +238,34 @@ class TestMenuConsola:
         mensajes = []
         resultado = menu_consola_inexistentes(serie, self.respuestas(), mensajes.append)
         assert resultado.equals(serie)
+
+
+class TestColumnas:
+    """Columnas de entrada y salida que se ofrecen en la interfaz (historia #3)."""
+
+    def test_detecta_fechas_y_numericas(self):
+        temporales, numericas = columnas_candidatas(crear_datos(dias=1))
+        assert temporales == ["Hora"]
+        assert numericas == ["Real", "Prevista", "Programada"]
+
+    def test_ignora_texto_y_columnas_vacias(self):
+        datos = crear_datos(dias=1).assign(Comentario="hola", Vacia=np.nan)
+        temporales, numericas = columnas_candidatas(datos)
+        assert "Comentario" not in temporales + numericas
+        assert "Vacia" not in temporales + numericas
+
+    def test_por_defecto_hora_y_real(self):
+        assert columnas_por_defecto(["Fecha", "Hora"], ["Prevista", "Real"]) == ("Hora", "Real")
+        assert columnas_por_defecto(["Fecha"], ["Consumo"]) == ("Fecha", "Consumo")
+
+    @pytest.mark.parametrize(
+        "temporales, numericas, mensaje",
+        [([], ["Real"], "ninguna columna con fechas"), (["Hora"], [], "ninguna columna numérica")],
+    )
+    def test_sin_columnas_validas(self, temporales, numericas, mensaje):
+        with pytest.raises(ValueError, match=mensaje):
+            columnas_por_defecto(temporales, numericas)
+
+    def test_otra_columna_de_salida(self):
+        serie, _ = purificar_serie(crear_datos(dias=2), col_objetivo="Programada")
+        assert serie.name == "Programada"
