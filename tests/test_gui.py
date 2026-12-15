@@ -84,6 +84,8 @@ def test_ventanas_de_informacion_sin_modelo(ventana, dialogos, accion):
 def test_tras_entrenar_se_ve_la_grafica_y_la_informacion(ventana, raiz_tk, dialogos, tmp_path):
     entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "demanda.csv"))
     assert dialogos.mensajes[-1][:2] == ("showinfo", "Modelos creados")
+    assert "Separación realizada correctamente. Entrenamiento: 768 filas" in dialogos.mensajes[-1][2]
+    assert "Test: 192 filas" in dialogos.mensajes[-1][2]
     assert len(ventana.eje_modelo.lines) == 1 and len(ventana.eje_modelo.collections) == 1
 
     ventana.accion_info_descripcion()
@@ -129,3 +131,44 @@ def test_modelo_cargado_de_un_archivo(ventana, raiz_tk, dialogos, tmp_path):
     assert gui.grafica_modelo.TEXTO_MODELO_CARGADO in [t.get_text() for t in ventana.eje_modelo.texts]
     ventana.accion_info_metrica()
     assert dialogos.mensajes[-1][1] == "Métrica general del modelo"
+
+
+def test_preprocesado_con_letras_en_la_constante(ventana, dialogos, tmp_path):
+    ruta = escribir_csv(tmp_path / "huecos.csv")
+    texto = ruta.read_text().splitlines()
+    texto[5] = texto[5].split(",")[0] + ",,1,1"
+    ruta.write_text("\n".join(texto))
+    cargar(ventana, dialogos, ruta)
+    ventana.combo_inexistentes.set("constante")
+    ventana.entrada_constante.insert(0, "abc")
+    ventana.accion_aplicar_preprocesado()
+    tipo, titulo, mensaje = dialogos.mensajes[-1]
+    assert (tipo, titulo) == ("showerror", "Error en el preprocesado")
+    assert "El valor constante tiene que ser un número y has escrito 'abc'." in mensaje
+
+
+# --------------------------------------------------------------------------
+# Plan de pruebas (historia #24): predicciones con valores incorrectos
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "horizonte, mensaje",
+    [("abc", "'abc' no es un tamaño válido"), ("0", "tiene que ser un entero mayor que 0")],
+)
+def test_predecir_con_horizonte_no_valido(ventana, raiz_tk, dialogos, tmp_path, horizonte, mensaje):
+    entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "demanda.csv"))
+    ventana.combo_horizonte.set(horizonte)
+    ventana.accion_predecir_demanda()
+    tipo, titulo, texto = dialogos.mensajes[-1]
+    assert (tipo, titulo) == ("showerror", "Error al predecir")
+    assert mensaje in texto
+
+
+def test_predecir_muestra_tabla_y_grafica(ventana, raiz_tk, dialogos, tmp_path):
+    entrenar(ventana, raiz_tk, dialogos, escribir_csv(tmp_path / "demanda.csv"))
+    ventana.combo_horizonte.set("12h")
+    ventana.accion_predecir_demanda()
+    assert len(ventana.tabla_prediccion.get_children()) == 12
+    etiquetas = [linea.get_label() for linea in ventana.eje_prediccion.lines]
+    assert "Real (últimos 2 días)" in etiquetas and "Prevista" in etiquetas
+    assert ventana.lbl_estado.cget("text").startswith("Predicción de 48 valores")

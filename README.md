@@ -47,6 +47,10 @@ python -m pytest                      # todas las pruebas
 python -m pytest -m "not integration" # sin las que usan los datasets reales (más rápido)
 ```
 
+En Linux sin entorno gráfico las pruebas de la interfaz se saltan; con `xvfb-run -a python -m pytest` se ejecutan sobre una pantalla virtual.
+
+El plan de pruebas funcionales está en `docs/plan_de_pruebas.md` y los resultados, en `docs/informe_pruebas.md`. Además, cada push o pull request a `main` que cambie el código lanza todas las pruebas en GitHub Actions (`.github/workflows/ci.yml`). Los resultados se ven en la pestaña Actions del repositorio, y desde ahí también se pueden lanzar a mano en Windows y macOS.
+
 # Formato esperado de los datos
 
 La aplicación trabaja con series temporales de demanda eléctrica guardadas en archivos CSV. En este apartado explicamos cómo tiene que ser un archivo para que la aplicación lo cargue y lo procese bien, tomando como referencia los dos datasets del proyecto (`data/raw/`).
@@ -163,6 +167,51 @@ Con nuestro mejor modelo (gradient boosting) los dos se comportan casi igual: el
 
 Los dos tienen los mismos límites. Al cargar un archivo se ejecuta código, de modo que solo hay que abrir modelos de confianza. Además, un modelo guardado con una versión de scikit-learn puede no cargar bien con otra muy distinta; para saberlo, el archivo apunta las versiones con las que se creó.
 
+# Optimización de hiperparámetros
+
+Los hiperparámetros son los valores que se fijan antes de entrenar un modelo y que el entrenamiento no aprende por sí solo: la tasa de aprendizaje y el número de hojas del gradient boosting, la regularización (`alpha`) de Ridge o los días con los que se ajusta Holt-Winters. De ellos depende cuánto se adapta el modelo a los datos. Si se quedan cortos, el modelo no capta bien el ciclo de la demanda; si se pasan, se aprende de memoria el entrenamiento y falla con los días nuevos. Y lo que funcionaba con unos datos puede dejar de funcionar cuando llegan otros, por eso el optimizador se vuelve a lanzar con cada CSV actualizado.
+
+## Métodos investigados
+
+**Búsqueda en rejilla (Grid Search).** Se da una lista de valores para cada hiperparámetro y se prueban todas las combinaciones. Es fácil de entender y de repetir. El problema es que el número de combinaciones se multiplica con cada hiperparámetro que se añade, y solo encuentra valores que estén en la lista.
+
+**Búsqueda aleatoria (Random Search).** En lugar de una lista, se da un rango para cada hiperparámetro y se sortea un número fijo de configuraciones. Con el mismo número de entrenamientos prueba más valores distintos de cada hiperparámetro, y el usuario decide cuánto tiempo le dedica. A cambio, puede no dar con la mejor combinación y, si no se fija la semilla, cada ejecución da un resultado distinto.
+
+**Optimización bayesiana.** Usa los resultados de las configuraciones ya probadas para decidir cuál probar después, con un modelo que estima dónde es más probable que esté la mejor (lo hacen librerías como Optuna o scikit-optimize). Cuando cada entrenamiento es caro, suele necesitar muchos menos que las otras dos. Pero hay que instalar otra librería y, como cada configuración depende de las anteriores, no se pueden probar varias a la vez con la misma facilidad.
+
+Implementamos las dos primeras. Nuestros modelos tienen dos o tres hiperparámetros cada uno, así que una rejilla pequeña se recorre entera en pocos minutos, y la búsqueda aleatoria sirve para probar valores que no están en la rejilla. La bayesiana compensaría con muchos más hiperparámetros o con entrenamientos mucho más lentos.
+
+## Cómo funciona el optimizador
+
+El código está en `src/optimizacion.py` y la pestaña de la interfaz, en `src/panel_optimizador.py`.
+
+1. Se carga el CSV actualizado y se preprocesa con las mismas funciones y el mismo tratamiento de valores inexistentes que en la pestaña Datos.
+2. Se separa en incrementos con ventanas temporales, nunca al azar. En cada incremento el entrenamiento empieza al principio de los datos y acaba un poco más tarde que en el anterior; justo después vienen la validación y el test, que tienen siempre el mismo tamaño. Por defecto, el entrenamiento empieza con 30 días y crece 90 días en cada incremento, y la validación y el test son de 7 días. Con `Dataset_Optimizacion_Demanda.csv` salen 8 incrementos. Si no hay datos ni para el primero, se explica el motivo y se cancela.
+3. Cada configuración se entrena con el entrenamiento de cada incremento y se mide su error en la validación (validación cruzada con ventanas incrementales). Gana la que tiene menor error medio en validación.
+4. La métrica general es la media del error en el test de todos los incrementos con la configuración ganadora. El test no se usa para elegir, solo para medir.
+5. El modelo final se entrena con el entrenamiento y la validación del último incremento, que son los datos más recientes. Es el que se guarda.
+
+Valores que prueba la rejilla:
+
+| Modelo | Hiperparámetros | Configuraciones |
+|---|---|---|
+| Gradient boosting | `learning_rate`: 0,05 y 0,1 · `max_leaf_nodes`: 15 y 31 · `max_iter`: 200 y 400 | 8 |
+| Ridge | `alpha`: 0,1, 1, 10 y 100 · `correccion_horas`: 0 y 6 | 8 |
+| Holt-Winters | `dias_ajuste`: 14 y 28 · `tendencia`: ninguna o aditiva | 4 |
+| Ingenuo estacional | `temporada`: 1 día y 7 días | 2 |
+
+En la búsqueda aleatoria, el `learning_rate` sale de entre 0,02 y 0,2, las hojas de entre 10 y 63, las iteraciones de entre 100 y 500, `alpha` de entre 0,01 y 1000 y los días de ajuste de entre 7 y 42.
+
+Resultados con `Dataset_Optimizacion_Demanda.csv` y las ventanas por defecto (MAPE medio en el test de los 8 incrementos, a un día vista):
+
+- Gradient boosting: gana la configuración que ya usábamos (`learning_rate` 0,05, 31 hojas y 400 iteraciones), con un 2,81 %. Aquí la búsqueda sirve para confirmar que la elección era buena.
+- Ridge: la búsqueda elige `alpha` = 100 y quita la corrección de las primeras horas, y el error baja del 3,39 % de la configuración de partida al 3,20 %.
+- Holt-Winters: se queda con 14 días de ajuste en lugar de 28 (6,08 % de MAPE medio en validación frente a 6,59 %). Añadirle tendencia lo empeora mucho, hasta el 18-19 %.
+
+Estos errores son más altos que el 1,89 % de noviembre de 2026 porque la media incluye semanas con más error, como la del 8 al 14 de mayo de 2025 (5,04 % con gradient boosting), y porque el primer incremento solo tiene 30 días de entrenamiento.
+
+En el entorno donde lo probamos (Linux con dos núcleos), la rejilla tarda unos 11 segundos con Ridge, unos 2 minutos con gradient boosting y unos 7 con Holt-Winters, que es lento porque se vuelve a ajustar para cada día que predice.
+
 # Interfaz gráfica
 
 ## Librerías gráficas investigadas
@@ -209,7 +258,7 @@ Escribe la ruta de un archivo `.joblib` o `.pkl`. Si no existe, está corrupto o
 
 ## Desde la interfaz gráfica
 
-`python -m src.gui` abre una ventana con cuatro pestañas que siguen el orden de uso. Las pestañas Modelos y Predicción están bloqueadas hasta que se termina el paso anterior. Abajo hay una barra de estado que dice qué ha pasado en cada momento (en verde si ha ido bien y en rojo si hay un error), y arriba a la derecha el botón de modo oscuro.
+`python -m src.gui` abre una ventana con cinco pestañas que siguen el orden de uso. Las pestañas Modelos y Predicción están bloqueadas hasta que se termina el paso anterior, y la del optimizador, hasta que hay un modelo. Abajo hay una barra de estado que dice qué ha pasado en cada momento (en verde si ha ido bien y en rojo si hay un error), y arriba a la derecha el botón de modo oscuro.
 
 ### 1. Datos
 
@@ -240,6 +289,17 @@ Sirve para comparar en una misma ventana temporal la demanda real, la programada
 Hay cuatro gráficas: una por curva y otra con las tres juntas. Cada una tiene su propia granularidad en el eje temporal (5 minutos, 15 minutos, 1 hora o 1 día), que se cambia con los desplegables de encima. Con la barra de debajo se puede hacer zoom, moverse y guardar la imagen, y al pasar el ratón por una gráfica se leen los valores de las tres curvas en ese instante.
 
 Debajo de las gráficas hay una tabla con la media, la máxima y la mínima de cada curva y a qué hora se dieron, y lo que se desvían la prevista y la programada de la real. Los tramos en los que falta algún dato salen sombreados en gris, y en el recuadro de datos se resume qué falta en la ventana.
+
+### 5. Optimizador
+
+Esta pestaña se activa sola en cuanto hay un modelo disponible, entrenado o cargado en la pestaña Modelos, y optimiza el modelo que esté elegido allí.
+
+1. Revisa los tamaños de las ventanas: el entrenamiento inicial, la validación, el test y cuánto crece el entrenamiento en cada incremento. Se escriben como duración (`30D`, `12h`) o como número de pasos.
+2. Elige el tipo de búsqueda (en rejilla o aleatoria; en la aleatoria, también cuántas configuraciones se sortean) y la métrica con la que se comparan.
+3. Pulsa "Optimizar con un CSV actualizado" y elige el archivo. A partir de ahí todo va seguido: el CSV se carga, se preprocesa como en la pestaña Datos y se separa en incrementos. En cuanto está separado, aparecen el número de incrementos, una tabla con las filas de cada conjunto y el mensaje de confirmación. Luego empieza la optimización, con una barra que indica por qué configuración e incremento va. Si el archivo no es válido o no hay datos ni para el primer incremento, se explica el motivo y se cancela.
+4. Al terminar, la tabla añade el error de cada incremento y abajo se resumen la mejor configuración y la métrica general. "Descripción", "Método e hiperparámetros optimizados" y "Métrica general" abren las mismas ventanas de información que en la pestaña Modelos, ahora con los datos de la optimización. "Guardar modelo optimizado" lo guarda en un `.joblib` o un `.pkl`, que después se abre en la pestaña Modelos con "Cargar modelo guardado".
+
+La optimización usa el horizonte de evaluación ("Evaluar a") de la pestaña Modelos.
 
 # Autoría y derechos de utilización 
 

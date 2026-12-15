@@ -91,6 +91,19 @@ def inferir_paso_temporal(indice: pd.DatetimeIndex) -> pd.Timedelta:
     return diferencias.mode().iloc[0]
 
 
+def leer_numero(texto: str, que: str, entero: bool = False) -> float | int:
+    """Convierte lo que escribe el usuario en un número, con un error claro si no lo es.
+
+    Acepta la coma decimal (12,5). Lo usan el menú de consola y la interfaz.
+    """
+    limpio = (texto or "").strip().replace(",", ".")
+    try:
+        return int(limpio) if entero else float(limpio)
+    except ValueError:
+        tipo = "un número entero" if entero else "un número"
+        raise ValueError(f"{que} tiene que ser {tipo} y has escrito '{texto.strip()}'.") from None
+
+
 def columnas_candidatas(df: pd.DataFrame) -> tuple[list[str], list[str]]:
     """Columnas que pueden servir de entrada (fecha y hora) y de salida (numéricas).
 
@@ -344,9 +357,11 @@ def menu_consola_inexistentes(
         try:
             ventana, constante = 12, None
             if metodo in ("media", "mediana"):
-                ventana = int(entrada("Tamaño de la ventana (número de pasos, p. ej. 12): ").strip())
+                ventana = leer_numero(
+                    entrada("Tamaño de la ventana (número de pasos, p. ej. 12): "), "El tamaño de la ventana", entero=True
+                )
             elif metodo == "constante":
-                constante = float(entrada("Valor constante: ").strip().replace(",", "."))
+                constante = leer_numero(entrada("Valor constante: "), "El valor constante")
             if entrada("¿Aplicar los cambios? (s/n): ").strip().lower() != "s":
                 salida("Cambios cancelados. Puedes elegir otra opción.")
                 continue
