@@ -233,6 +233,11 @@ class ModeloRegresion(ModeloBase):
     equivocando el modelo en la última hora conocida y suma ese error a las
     predicciones, cada vez con menos peso (se reduce a un tercio cada
     `correccion_horas` horas). Con 0 no se corrige.
+
+    `parametros_regresor`: hiperparámetros del regresor de scikit-learn que
+    se quieren cambiar (por ejemplo `{"learning_rate": 0.1}` o
+    `{"alpha": 10.0}`). Los usa el optimizador de la historia #5; sin
+    indicarlos se usan los valores de siempre.
     """
 
     nombre = "regresion"
@@ -245,6 +250,7 @@ class ModeloRegresion(ModeloBase):
         retardos_dias: tuple[int, ...] = (1, 2, 7),
         correccion_horas: float = 6.0,
         semilla: int = 0,
+        parametros_regresor: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
         if estimador not in self.ESTIMADORES:
@@ -257,6 +263,7 @@ class ModeloRegresion(ModeloBase):
         self.retardos_dias = tuple(sorted(set(int(d) for d in retardos_dias)))
         self.correccion_horas = float(correccion_horas)
         self.semilla = semilla
+        self.parametros_regresor = dict(parametros_regresor or {})
         self.regresor = self._crear_regresor()
         self.columnas: list[str] = []
 
@@ -268,10 +275,16 @@ class ModeloRegresion(ModeloBase):
 
     def _crear_regresor(self):
         if self.estimador == "ridge":
-            return Ridge(alpha=1.0)
-        return HistGradientBoostingRegressor(
-            max_iter=400, learning_rate=0.05, random_state=self.semilla
-        )
+            regresor = Ridge(alpha=1.0)
+        else:
+            regresor = HistGradientBoostingRegressor(
+                max_iter=400, learning_rate=0.05, random_state=self.semilla
+            )
+        # Los modelos guardados antes de la historia #5 no tienen este atributo.
+        cambios = getattr(self, "parametros_regresor", None) or {}
+        if cambios:
+            regresor.set_params(**cambios)
+        return regresor
 
     def hiperparametros(self) -> dict[str, Any]:
         params = {
@@ -552,6 +565,9 @@ class ResultadoEvaluacion:
     periodo_train: tuple[pd.Timestamp, pd.Timestamp]
     periodo_test: tuple[pd.Timestamp, pd.Timestamp]
     errores: list[str] = field(default_factory=list)
+    # Solo en los modelos que salen del optimizador (historia #5): cómo se
+    # optimizaron y la métrica de cada incremento. Ver `optimizacion.py`.
+    optimizacion: dict[str, Any] | None = None
 
     @property
     def nombre(self) -> str:
@@ -673,7 +689,13 @@ def pronosticar(modelo: ModeloBase, historia: pd.Series, horizonte: str | int) -
     Devuelve una tabla con la fecha y la demanda predicha en MW.
     """
     modelo._comprobar_entrenado()
-    n = int(horizonte) if isinstance(horizonte, (int, np.integer)) else int(pd.Timedelta(horizonte) / modelo.paso)
+    if isinstance(horizonte, (int, np.integer)):
+        n = int(horizonte)
+    else:
+        try:
+            n = int(pd.Timedelta(horizonte) / modelo.paso)
+        except ValueError as exc:
+            raise ValueError(f"'{horizonte}' no es un horizonte válido. Usa, por ejemplo, 12h, 1D o 288.") from exc
     prediccion = modelo.predecir(historia, n)
     return pd.DataFrame({"Hora": prediccion.index, "Demanda_Predicha_MW": prediccion.to_numpy()})
 
@@ -744,6 +766,7 @@ def guardar_modelo(resultado: ResultadoEvaluacion, ruta: str | Path) -> Path:
         "horizonte_evaluacion": resultado.horizonte,
         "periodo_train": [str(f) for f in resultado.periodo_train],
         "periodo_test": [str(f) for f in resultado.periodo_test],
+        "optimizacion": resultado.optimizacion,
         "guardado_en": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "versiones": {"scikit-learn": sklearn.__version__, "pandas": pd.__version__},
     }
@@ -808,7 +831,7 @@ def describir_modelo(paquete: dict[str, Any]) -> str:
     train = paquete.get("metricas_entrenamiento", {})
     lineas = [
         "Modelo recuperado correctamente.",
-        f"Descripción: {paquete.get('descripcion', '-')}",
+        f"Descripción: {_descripcion_breve(paquete.get('descripcion', '-'))}",
         f"Variable observada: {paquete.get('variable_observada', '-')}",
         f"Paso temporal: {paquete.get('paso_temporal', '-')}",
         f"Método: {paquete.get('metodo', '-')} ({paquete.get('libreria', '-')})",
@@ -822,7 +845,20 @@ def describir_modelo(paquete: dict[str, Any]) -> str:
         lineas.append("Métricas en entrenamiento:")
         lineas.append(_texto_metricas(train))
     lineas.append(f"Entrenado con datos de {' a '.join(paquete.get('periodo_train', ['-', '-']))}")
+    optimizacion = paquete.get("optimizacion")
+    if optimizacion:
+        lineas.append(
+            f"Modelo optimizado: {optimizacion.get('metodo_busqueda', '-')}, "
+            f"{optimizacion.get('n_incrementos', '-')} incrementos. Las métricas en test son "
+            "la media del test de cada incremento."
+        )
     return "\n".join(lineas)
+
+
+def _descripcion_breve(descripcion: str) -> str:
+    """La descripción sin la variable y el paso, que se muestran en sus propias líneas."""
+    corte = descripcion.find(". Variable observada")
+    return descripcion[:corte] + "." if corte > 0 else descripcion
 
 
 def _texto_metricas(metricas: dict[str, float]) -> str:

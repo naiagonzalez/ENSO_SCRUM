@@ -1,0 +1,104 @@
+# Integración continua (historia #24, tarea #53).
+#
+# Cada push o pull request a main que cambie el código fuente (src/), las
+# pruebas, las dependencias o este archivo lanza el workflow. GitHub Actions
+# instala el proyecto desde cero en Ubuntu, pasa todas las pruebas de pytest
+# (también las de la interfaz, con una pantalla virtual) y ejecuta el
+# programa de consola de principio a fin con el dataset del campus virtual.
+#
+# Las mismas pruebas en Windows y macOS se lanzan a mano desde la pestaña
+# Actions ("Run workflow"), porque en un repositorio privado esos sistemas
+# gastan muchos más minutos gratuitos que Linux.
+
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "requirements.txt"
+      - "pyproject.toml"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "requirements.txt"
+      - "pyproject.toml"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+jobs:
+  pruebas-linux:
+    name: Pruebas en Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar las dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+
+      - name: Instalar la pantalla virtual para las pruebas de la interfaz
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+
+      - name: Pasar todas las pruebas
+        run: xvfb-run -a python -m pytest -v -rs --durations=10 --junitxml=informe-pruebas.xml
+
+      - name: Ejecutar el programa de consola con el dataset del campus
+        # Opción 1 del menú: carga el CSV, interpola los valores inexistentes,
+        # separa el último mes como test, crea y evalúa los modelos y guarda
+        # el mejor. Opción 2: vuelve a cargar ese modelo. Opción 3: salir.
+        run: |
+          printf '%s\n' 1 data/raw/Dataset_Prevision_Demanda.csv 5 s 30D "" s models/modelo_ci.joblib \
+                        2 models/modelo_ci.joblib 3 | python src/main.py | tee salida-consola.txt
+          grep -q "Modelo recuperado correctamente." salida-consola.txt
+
+      - name: Guardar el informe de las pruebas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-pruebas-ubuntu
+          path: |
+            informe-pruebas.xml
+            salida-consola.txt
+
+  pruebas-windows-macos:
+    name: Pruebas en ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Instalar las dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: Pasar todas las pruebas
+        run: python -m pytest -v -rs --junitxml=informe-pruebas.xml
+      - name: Guardar el informe de las pruebas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-pruebas-${{ matrix.os }}
+          path: informe-pruebas.xml

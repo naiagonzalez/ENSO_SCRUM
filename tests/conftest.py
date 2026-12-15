@@ -4,6 +4,8 @@
 tkinter no está instalado o no hay pantalla (por ejemplo, en GitHub
 Actions), las pruebas que la usan se saltan en lugar de fallar.
 """
+import gc
+
 import pytest
 
 
@@ -17,6 +19,10 @@ def raiz_tk():
     raiz.withdraw()
     yield raiz
     raiz.destroy()
+    # Se liberan ya los objetos de tkinter de esta ventana. Si no, Python puede
+    # liberarlos más tarde desde el hilo de una tarea en segundo plano, y
+    # tkinter avisa de que no se le puede llamar desde otro hilo.
+    gc.collect()
 
 
 @pytest.fixture

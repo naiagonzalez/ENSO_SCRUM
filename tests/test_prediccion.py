@@ -211,6 +211,28 @@ class TestPrevisionYPersistencia:
         assert len(tabla) == 2 * 96
         assert tabla["Hora"].iloc[0] == serie.index[-1] + pd.Timedelta("15min")
 
+    # Predicciones con valores incorrectos (plan de pruebas, historia #24)
+    @pytest.mark.parametrize(
+        "horizonte, mensaje",
+        [
+            ("abc", "'abc' no es un horizonte válido"),
+            (0, "tiene que ser un entero mayor que 0"),
+            ("-1D", "tiene que ser un entero mayor que 0"),
+        ],
+    )
+    def test_pronosticar_con_horizonte_no_valido(self, resultado, serie, horizonte, mensaje):
+        with pytest.raises(ValueError, match=mensaje):
+            pronosticar(resultado.modelo, serie, horizonte)
+
+    def test_pronosticar_sin_entrenar(self, serie):
+        with pytest.raises(RuntimeError, match="todavía no se ha entrenado"):
+            pronosticar(ModeloRegresion(), serie, "1D")
+
+    def test_pronosticar_sin_historia(self, resultado):
+        vacia = pd.Series([], index=pd.DatetimeIndex([]), dtype=float)
+        with pytest.raises(ValueError, match="La historia no tiene datos"):
+            pronosticar(resultado.modelo, vacia, "1D")
+
     def test_curva_prevista_de_una_ventana(self, resultado, serie):
         curva = generar_curva_prevista(resultado.modelo, serie, "2025-03-25", "2025-03-26 23:45")
         assert len(curva) == 2 * 96 and curva.notna().all()
@@ -230,6 +252,7 @@ class TestPrevisionYPersistencia:
         texto = describir_modelo(paquete)
         for dato in ("Variable observada: Real", "Paso temporal: 15 minutos", "Hiperparámetros", "learning_rate", "MAPE"):
             assert dato in texto
+        assert texto.count("Variable observada") == 1
 
     def test_guardar_y_cargar_con_pickle(self, resultado, serie, tmp_path):
         ruta = guardar_modelo(resultado, tmp_path / "modelo.pkl")

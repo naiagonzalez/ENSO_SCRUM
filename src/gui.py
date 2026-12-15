@@ -12,8 +12,11 @@ La ventana está organizada en pestañas que siguen el orden de uso:
        en gráfica.
     4. Visualizador: contrastar la demanda real, la programada y la prevista
        (historia #4, en `visualizador.py`).
+    5. Optimizador: buscar los mejores hiperparámetros del modelo elegido con
+       un CSV actualizado (historia #5, en `panel_optimizador.py`).
 
-Las pestañas 2 y 3 se desbloquean al terminar la anterior. El entrenamiento
+Las pestañas 2 y 3 se desbloquean al terminar la anterior, y la 5 en cuanto
+hay un modelo disponible, creado o cargado. El entrenamiento
 se hace en segundo plano, con una barra de progreso, para que la ventana no
 se quede congelada. La lógica está en `purificacion.py` y `prediccion.py`; el
 mensaje sobre si el error cumple el objetivo del cliente sale de `feedback.py`.
@@ -56,11 +59,12 @@ from src.purificacion import (
     columnas_candidatas,
     columnas_por_defecto,
     contar_inexistentes,
+    leer_numero,
     purificar_serie,
     tratar_inexistentes,
 )
 
-PESTANA_DATOS, PESTANA_MODELOS, PESTANA_PREDICCION, PESTANA_VISUALIZADOR = range(4)
+PESTANA_DATOS, PESTANA_MODELOS, PESTANA_PREDICCION, PESTANA_VISUALIZADOR, PESTANA_OPTIMIZADOR = range(5)
 TEXTO_GRAFICA_MODELO_VACIA = grafica_modelo.TEXTO_SIN_MODELO
 COLORES_ESTADO = {"info": "", "ok": "#1a7f37", "error": "#c62828"}
 
@@ -136,7 +140,7 @@ def crear_tabla(contenedor: tk.Misc, alto: int = 8) -> ttk.Treeview:
 
 
 class VentanaPrediccionDemanda:
-    """Ventana principal con las cuatro pestañas."""
+    """Ventana principal con las cinco pestañas."""
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -188,6 +192,7 @@ class VentanaPrediccionDemanda:
         self._construir_pestana_modelos()
         self._construir_pestana_prediccion()
         self._construir_pestana_visualizador()
+        self._construir_pestana_optimizador()
 
         self._estado("Empieza cargando un archivo CSV en la pestaña Datos.")
 
@@ -412,9 +417,40 @@ class VentanaPrediccionDemanda:
             estilizar=lambda figura: estilo_figura(figura, self.tema == "dark"),
         )
 
+    def _construir_pestana_optimizador(self) -> None:
+        from src.panel_optimizador import PanelOptimizador
+
+        pestana = ttk.Frame(self.pestanas, padding=12)
+        self.pestanas.add(pestana, text="  5. Optimizador  ")
+        self.panel_optimizador = PanelOptimizador(
+            pestana,
+            obtener_modelo=self._modelo_activo,
+            obtener_descripcion=self._descripcion_modelo_activo,
+            obtener_preprocesado=self._opciones_preprocesado,
+            obtener_horizonte=lambda: self.combo_eval.get().strip() or "1D",
+            avisar=self._estado,
+        )
+
     # ------------------------------------------------------------------
     # Utilidades
     # ------------------------------------------------------------------
+
+    def _opciones_preprocesado(self) -> dict[str, Any]:
+        """Opciones de la pestaña Datos, para preprocesar igual el CSV del optimizador."""
+        metodo = self.combo_inexistentes.get().strip() or "interpolar"
+        opciones: dict[str, Any] = {
+            "col_fecha": self.combo_entrada.get().strip() or "Hora",
+            "col_objetivo": self.combo_salida.get().strip() or "Real",
+            "metodo_inexistentes": metodo,
+            "ventana": leer_numero(
+                self.entrada_ventana.get() or "12", "El tamaño de la ventana de la pestaña Datos", entero=True
+            ),
+        }
+        if metodo == "constante":
+            opciones["valor_constante"] = leer_numero(
+                self.entrada_constante.get(), "El valor constante de la pestaña Datos"
+            )
+        return opciones
 
     def _estado(self, texto: str, tipo: str = "info") -> None:
         self.lbl_estado.config(text=texto, foreground=COLORES_ESTADO.get(tipo, ""))
@@ -431,10 +467,17 @@ class VentanaPrediccionDemanda:
         hay_modelo = self._modelo_activo() is not None
         self.pestanas.tab(PESTANA_MODELOS, state=tk.NORMAL if hay_datos else tk.DISABLED)
         self.pestanas.tab(PESTANA_PREDICCION, state=tk.NORMAL if hay_datos and hay_modelo else tk.DISABLED)
+        # El optimizador se habilita en cuanto hay un modelo, creado o cargado (historia #5).
+        self.pestanas.tab(PESTANA_OPTIMIZADOR, state=tk.NORMAL if hay_modelo else tk.DISABLED)
+        if hasattr(self, "panel_optimizador"):
+            self.panel_optimizador.actualizar_modelo()
 
     def _al_cambiar_pestana(self) -> None:
-        if self.pestanas.index("current") == PESTANA_VISUALIZADOR:
+        actual = self.pestanas.index("current")
+        if actual == PESTANA_VISUALIZADOR:
             self.panel_visualizador.actualizar_modelo()
+        elif actual == PESTANA_OPTIMIZADOR:
+            self.panel_optimizador.actualizar_modelo()
 
     def _modelo_activo(self):
         if self.resultado_activo is not None:
@@ -472,13 +515,18 @@ class VentanaPrediccionDemanda:
             messagebox.showerror("Error en la separación", f"{exc}\n\nSe cancela la separación.")
             self._estado(f"Separación cancelada: {exc}", "error")
             return False
-        self._estado(
+        self._estado(self._texto_separacion(), "ok")
+        return True
+
+    def _texto_separacion(self) -> str:
+        """Confirmación de la separación con el tamaño de cada conjunto."""
+        if self.train is None or self.test is None:
+            return ""
+        return (
             f"Separación realizada correctamente. Entrenamiento: {len(self.train)} filas "
             f"({self.train.index.min():%d/%m/%Y} - {self.train.index.max():%d/%m/%Y}). "
-            f"Test: {len(self.test)} filas ({self.test.index.min():%d/%m/%Y} - {self.test.index.max():%d/%m/%Y}).",
-            "ok",
+            f"Test: {len(self.test)} filas ({self.test.index.min():%d/%m/%Y} - {self.test.index.max():%d/%m/%Y})."
         )
-        return True
 
     # ------------------------------------------------------------------
     # Tareas largas en segundo plano
@@ -627,13 +675,13 @@ class VentanaPrediccionDemanda:
             return
 
         try:
-            ventana = int(self.entrada_ventana.get().strip() or "12")
+            ventana = leer_numero(self.entrada_ventana.get() or "12", "El tamaño de la ventana", entero=True)
             constante = None
             if metodo == "constante":
-                texto = self.entrada_constante.get().strip().replace(",", ".")
+                texto = self.entrada_constante.get().strip()
                 if not texto:
                     raise ValueError("Has elegido rellenar con una constante: escribe el valor.")
-                constante = float(texto)
+                constante = leer_numero(texto, "El valor constante")
             serie = tratar_inexistentes(self.serie_sin_tratar, metodo, ventana, constante)
             if serie.dropna().empty:
                 raise ValueError("Después del preprocesado no queda ningún dato.")
@@ -689,7 +737,8 @@ class VentanaPrediccionDemanda:
         self.tabla_modelos.selection_set(primera)
         self._estado(f"Modelos creados y evaluados. Mejor modelo: {resultados[0].nombre}.", "ok")
         texto = (
-            f"Modelos creados y evaluados correctamente.\n\nMejor modelo: {resultados[0].nombre}\n"
+            f"Modelos creados y evaluados correctamente.\n\n{self._texto_separacion()}\n\n"
+            f"Mejor modelo: {resultados[0].nombre}\n"
             f"MAPE en test: {numero(resultados[0].metricas_test['mape'])} %"
         )
         fallidos = [r for r in resultados if r.errores]

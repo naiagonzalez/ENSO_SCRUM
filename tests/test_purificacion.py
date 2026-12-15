@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from src.purificacion import (
+    leer_numero,
     columnas_candidatas,
     columnas_por_defecto,
     contar_inexistentes,
@@ -269,3 +270,27 @@ class TestColumnas:
     def test_otra_columna_de_salida(self):
         serie, _ = purificar_serie(crear_datos(dias=2), col_objetivo="Programada")
         assert serie.name == "Programada"
+
+
+class TestLeerNumero:
+    def test_numeros_validos(self):
+        assert leer_numero(" 12 ", "La ventana", entero=True) == 12
+        assert leer_numero("12,5", "El valor") == 12.5
+
+    @pytest.mark.parametrize("texto, entero, mensaje", [
+        ("abc", False, "El valor tiene que ser un número y has escrito 'abc'."),
+        ("1.5", True, "El valor tiene que ser un número entero y has escrito '1.5'."),
+    ])
+    def test_error_claro(self, texto, entero, mensaje):
+        with pytest.raises(ValueError) as error:
+            leer_numero(texto, "El valor", entero=entero)
+        assert str(error.value) == mensaje
+
+
+def test_menu_consola_con_letras_en_la_constante():
+    serie = pd.Series([1.0, np.nan, 3.0], index=pd.date_range("2025-01-01", periods=3, freq="5min"))
+    respuestas = iter(["4", "abc", "4", "0", "s"])
+    mensajes = []
+    resultado = menu_consola_inexistentes(serie, lambda _p: next(respuestas), mensajes.append)
+    assert any("El valor constante tiene que ser un número y has escrito 'abc'" in m for m in mensajes)
+    assert resultado.iloc[1] == 0
